@@ -107,12 +107,18 @@ config/
     ptp4l.service(.d)           ptp4l + ExecStartPost that sets GM dataset, hardening
     ts2phc.service(.d)          ts2phc + chrony-ready gate, hardening
     gpspipe-socat.service       NMEA → PTY bridge feeding ts2phc
+    rtc-sync.service / .timer   write GPS-disciplined clock back to the RTC (gated on sync)
+  sysctl/
+    99-arp-isolation.conf       dual-NIC same-subnet ARP isolation
+    50-hardening.conf           generic kernel/network hardening
+  apt/99-no-autoreboot.conf     unattended-upgrades: install, but never auto-reboot
   boot/config.txt.snippet       device-tree overlays (i226 PCIe, UART, disable-wifi)
   ublox/zed-f9t-timing.md       ubxtool commands: time-pulse config + cable-delay calibration
 docs/
   architecture.md              roles, dual-NIC design, ARP isolation
   calibration.md               antenna cable-delay (ANT_CABLEDELAY) calibration
   kernel-notes.md              IMPORTANT: the i226 EXTTS / kernel 6.18 footgun + pinning
+monitoring/                    optional Prometheus stack (collector + exporters + metrics)
 slides/
   presentation.md              Marp slide deck for talks
 ```
@@ -158,7 +164,15 @@ slides/
    systemctl restart chrony
    ```
 
-7. **Pin the kernel** — read [docs/kernel-notes.md](docs/kernel-notes.md)
+7. **Supporting config** (recommended):
+   - `config/sysctl/99-arp-isolation.conf` → `/etc/sysctl.d/` if you run
+     two NICs on one subnet (skip on single-NIC).
+   - `config/apt/99-no-autoreboot.conf` → `/etc/apt/apt.conf.d/` so the
+     box never auto-reboots itself.
+   - `config/systemd/rtc-sync.{service,timer}` to keep the RTC fresh.
+   - Optional Prometheus monitoring: see [monitoring/](monitoring/).
+
+8. **Pin the kernel** — read [docs/kernel-notes.md](docs/kernel-notes.md)
    **before** your next kernel upgrade. The i226 PPS-capture path can
    break on newer kernels; pin a known-good kernel and keep a fallback.
 

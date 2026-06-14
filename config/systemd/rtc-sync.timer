@@ -1,0 +1,12 @@
+# /etc/systemd/system/rtc-sync.timer
+# Runs rtc-sync.service 10 min after boot, then every 15 min.
+[Unit]
+Description=Periodically sync RTC from system clock (via rtc-sync.service)
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

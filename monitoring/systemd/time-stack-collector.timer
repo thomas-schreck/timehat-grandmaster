@@ -1,0 +1,12 @@
+# /etc/systemd/system/time-stack-collector.timer
+[Unit]
+Description=Periodic time-stack health collection (every 30s)
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=time-stack-collector.service
+
+[Install]
+WantedBy=timers.target

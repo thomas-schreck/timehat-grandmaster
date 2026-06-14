@@ -1,0 +1,144 @@
+#!/bin/bash
+# Health-monitoring textfile collector for the time stack
+# (gpsd, ts2phc, ptp4l). Exposes Prometheus metrics via the
+# node_exporter textfile collector. Install to /usr/local/sbin/ and run
+# from time-stack-collector.timer.
+#
+# Requires: gpsd-clients (gpspipe), jq, linuxptp (pmc), node_exporter
+# with --collector.textfile.directory set to OUT_DIR below.
+
+set -u
+
+OUT_DIR="/var/lib/prometheus/node-exporter"
+OUT="${OUT_DIR}/time-stack.prom"
+TMP="$(mktemp -p "$OUT_DIR" -t time-stack.XXXXXX.tmp)"
+trap 'rm -f "$TMP"' EXIT
+
+start_ns=$(date +%s%N)
+emit() { printf '%s\n' "$1" >> "$TMP"; }
+
+emit '# HELP time_collector_last_run_timestamp_seconds Unix epoch of the last successful collector run.'
+emit '# TYPE time_collector_last_run_timestamp_seconds gauge'
+emit "time_collector_last_run_timestamp_seconds $(date +%s)"
+
+# ---- gpsd ----------------------------------------------------------------
+emit '# HELP gpsd_up gpsd reachable and producing TPV reports (1) or not (0).'
+emit '# TYPE gpsd_up gauge'
+emit '# HELP gpsd_fix_mode GPSD fix mode (0=no fix, 1=time only, 2=2D, 3=3D).'
+emit '# TYPE gpsd_fix_mode gauge'
+emit '# HELP gpsd_satellites_used Satellites used in the current solution.'
+emit '# TYPE gpsd_satellites_used gauge'
+emit '# HELP gpsd_satellites_visible Satellites visible to the receiver.'
+emit '# TYPE gpsd_satellites_visible gauge'
+
+gps_json="$(timeout 4 gpspipe -w -n 30 2>/dev/null || true)"
+tpv="$(grep -m1 '"class":"TPV"' <<< "$gps_json" || true)"
+sky="$(grep -m1 '"class":"SKY"' <<< "$gps_json" || true)"
+
+if [[ -n "$tpv" ]]; then
+    mode=$(jq -r '.mode // 0' <<< "$tpv" 2>/dev/null || echo 0)
+    emit "gpsd_up 1"
+    emit "gpsd_fix_mode ${mode}"
+else
+    emit "gpsd_up 0"
+    emit "gpsd_fix_mode 0"
+fi
+
+if [[ -n "$sky" ]]; then
+    used=$(jq -r '.uSat // 0' <<< "$sky" 2>/dev/null || echo 0)
+    visible=$(jq -r '.nSat // 0' <<< "$sky" 2>/dev/null || echo 0)
+    emit "gpsd_satellites_used ${used}"
+    emit "gpsd_satellites_visible ${visible}"
+else
+    emit "gpsd_satellites_used 0"
+    emit "gpsd_satellites_visible 0"
+fi
+
+# ---- ts2phc --------------------------------------------------------------
+emit '# HELP ts2phc_up ts2phc systemd service active (1) or not (0).'
+emit '# TYPE ts2phc_up gauge'
+emit '# HELP ts2phc_servo_state Servo state (0=s0 unlocked, 1=s1 acquiring, 2=s2 locked).'
+emit '# TYPE ts2phc_servo_state gauge'
+emit '# HELP ts2phc_master_offset_nanoseconds Latest PHC master offset reported by ts2phc.'
+emit '# TYPE ts2phc_master_offset_nanoseconds gauge'
+emit '# HELP ts2phc_log_age_seconds Age in seconds of the last ts2phc servo log line.'
+emit '# TYPE ts2phc_log_age_seconds gauge'
+
+if systemctl is-active --quiet ts2phc; then
+    emit "ts2phc_up 1"
+else
+    emit "ts2phc_up 0"
+fi
+
+ts2phc_line=$(journalctl -u ts2phc -n 50 --no-pager --since "5 min ago" 2>/dev/null \
+    | grep -E "offset .* s[012] freq" | tail -1 || true)
+
+if [[ -n "$ts2phc_line" ]]; then
+    state_char=$(echo "$ts2phc_line" | grep -oE " s[012] " | tr -d ' ' | head -1)
+    case "$state_char" in
+        s0) state=0 ;;
+        s1) state=1 ;;
+        s2) state=2 ;;
+        *)  state=0 ;;
+    esac
+    offset=$(echo "$ts2phc_line" | grep -oE "offset[[:space:]]+-?[0-9]+" | awk '{print $2}' | head -1)
+    [[ -z "$offset" ]] && offset=0
+    log_ts=$(echo "$ts2phc_line" | awk '{print $1, $2, $3}')
+    log_epoch=$(date -d "$log_ts" +%s 2>/dev/null || echo 0)
+    now_epoch=$(date +%s)
+    if [[ "$log_epoch" -gt 0 ]]; then
+        age=$(( now_epoch - log_epoch ))
+    else
+        age=9999
+    fi
+    emit "ts2phc_servo_state ${state}"
+    emit "ts2phc_master_offset_nanoseconds ${offset}"
+    emit "ts2phc_log_age_seconds ${age}"
+else
+    emit "ts2phc_servo_state 0"
+    emit "ts2phc_master_offset_nanoseconds 0"
+    emit "ts2phc_log_age_seconds 9999"
+fi
+
+# ---- ptp4l --------------------------------------------------------------
+emit '# HELP ptp4l_up ptp4l systemd service active (1) or not (0).'
+emit '# TYPE ptp4l_up gauge'
+emit '# HELP ptp4l_port_state PTP port state (IEEE 1588 enum: 0=INIT,1=FAULTY,2=DISABLED,3=LISTENING,4=PRE_MASTER,5=MASTER,6=PASSIVE,7=UNCALIBRATED,8=SLAVE,9=GRAND_MASTER,-1=unknown).'
+emit '# TYPE ptp4l_port_state gauge'
+emit '# HELP ptp4l_grandmaster_role 1 if the local ptp4l port is in MASTER state.'
+emit '# TYPE ptp4l_grandmaster_role gauge'
+
+if systemctl is-active --quiet ptp4l; then
+    emit "ptp4l_up 1"
+else
+    emit "ptp4l_up 0"
+fi
+
+ptp_state_str=$(/usr/sbin/pmc -u -b 0 "GET PORT_DATA_SET" 2>/dev/null \
+    | awk '/portState/ {print $2}' | head -1)
+
+case "${ptp_state_str:-}" in
+    INITIALIZING)  port_state=0 ; gm=0 ;;
+    FAULTY)        port_state=1 ; gm=0 ;;
+    DISABLED)      port_state=2 ; gm=0 ;;
+    LISTENING)     port_state=3 ; gm=0 ;;
+    PRE_MASTER)    port_state=4 ; gm=0 ;;
+    MASTER)        port_state=5 ; gm=1 ;;
+    PASSIVE)       port_state=6 ; gm=0 ;;
+    UNCALIBRATED)  port_state=7 ; gm=0 ;;
+    SLAVE)         port_state=8 ; gm=0 ;;
+    GRAND_MASTER)  port_state=9 ; gm=1 ;;
+    *)             port_state=-1; gm=0 ;;
+esac
+emit "ptp4l_port_state ${port_state}"
+emit "ptp4l_grandmaster_role ${gm}"
+
+duration_ns=$(( $(date +%s%N) - start_ns ))
+duration_s=$(awk "BEGIN { printf \"%.6f\", ${duration_ns}/1e9 }")
+emit '# HELP time_collector_duration_seconds Wall-clock duration of the last collector run.'
+emit '# TYPE time_collector_duration_seconds gauge'
+emit "time_collector_duration_seconds ${duration_s}"
+
+chmod 0644 "$TMP"
+mv "$TMP" "$OUT"
+trap - EXIT

@@ -1,0 +1,43 @@
+# /etc/systemd/system/chrony-exporter.service
+# Prometheus exporter for chrony (SuperQ/chrony_exporter binary in
+# /usr/local/bin/). Bound to the mgmt IP — change 192.168.1.10 to yours.
+[Unit]
+Description=Prometheus exporter for chrony
+Documentation=https://github.com/SuperQ/chrony_exporter
+After=network-online.target chrony.service
+Wants=network-online.target
+Requires=chrony.service
+
+[Service]
+Type=simple
+User=prometheus
+Group=prometheus
+ExecStart=/usr/local/bin/chrony_exporter \
+  --web.listen-address=192.168.1.10:9123 \
+  --chrony.address=[::1]:323 \
+  --collector.tracking \
+  --collector.sources \
+  --collector.sourcestats
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+LockPersonality=true
+RestrictRealtime=true
+RestrictNamespaces=true
+MemoryDenyWriteExecute=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

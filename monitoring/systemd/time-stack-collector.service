@@ -1,0 +1,22 @@
+# /etc/systemd/system/time-stack-collector.service
+[Unit]
+Description=Time-stack health collector (gpsd/ts2phc/ptp4l)
+Documentation=https://github.com/SuperQ/chrony_exporter https://gpsd.gitlab.io/gpsd/
+After=gpsd.service ts2phc.service ptp4l.service prometheus-node-exporter.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/time-stack-collector
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=15s
+ProtectSystem=strict
+ReadWritePaths=/var/lib/prometheus/node-exporter /run
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
