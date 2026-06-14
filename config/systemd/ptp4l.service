@@ -1,0 +1,21 @@
+# /etc/systemd/system/ptp4l.service
+# PTPv2 grandmaster on the i226 NIC (eth1). Change -i eth1 to your i226
+# interface name. ExecStartPost re-applies the grandmaster dataset that
+# BMCA advertises (clockClass 6 = locked to primary ref / GPS).
+[Unit]
+Description=ptp4l PTP grandmaster
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/ptp4l -f /etc/ptp4l.conf -i eth1
+ExecStartPost=/bin/sh -c 'sleep 2; /usr/sbin/pmc -u -b 0 \
+  "SET GRANDMASTER_SETTINGS_NP clockClass 6 clockAccuracy 0x21 \
+   offsetScaledLogVariance 0xffff currentUtcOffset 37 leap61 0 leap59 0 \
+   currentUtcOffsetValid 1 ptpTimescale 1 timeTraceable 1 frequencyTraceable 0 \
+   timeSource 0x20"'
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

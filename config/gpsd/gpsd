@@ -1,0 +1,12 @@
+# /etc/default/gpsd
+# Devices gpsd should connect to at boot. Must be read/writable by user
+# gpsd or group dialout. The ZED-F9T on the TimeHAT is on the Pi UART.
+DEVICES="/dev/ttyAMA0"
+
+# -s 38400 : ZED-F9T default timing-firmware baud rate
+# -n       : poll the device even before a client connects (so chrony's
+#            SOCK refclock gets data immediately at boot)
+GPSD_OPTIONS="-s 38400 -n"
+
+# Hot add/remove USB GPS devices via gpsdctl.
+USBAUTO="true"

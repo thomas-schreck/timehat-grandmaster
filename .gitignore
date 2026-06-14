@@ -1,0 +1,21 @@
+# Never commit secrets or per-host state.
+*.pem
+*.key
+*.crt
+chrony.keys
+*.drift
+*.sock
+nts/
+secrets/
+*.local
+
+# Editor / OS noise
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Marp / slide exports
+slides/*.html
+slides/*.pdf
+slides/*.pptx

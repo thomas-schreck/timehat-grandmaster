@@ -1,0 +1,16 @@
+# Append to /boot/firmware/config.txt (Raspberry Pi 5).
+# These are the time-server-relevant lines only.
+
+[all]
+# CRITICAL: makes the i226 (TimeHAT) PCIe NIC expose its PTP hardware
+# clock as /dev/ptp0. Without this there is no PHC and ptp4l/ts2phc
+# cannot work. If /dev/ptp0 disappears after a firmware/DT update, check
+# this line first.
+dtoverlay=pciex1-compat-pi5,mmio-hi
+
+# Enable the primary UART for the ZED-F9T GNSS NMEA stream (/dev/ttyAMA0).
+dtparam=uart0=on
+
+# Disable onboard Wi-Fi on a wired-only time server (less RF noise near
+# the GNSS front-end, smaller attack surface). Optional.
+dtoverlay=disable-wifi

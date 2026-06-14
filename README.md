@@ -1,0 +1,218 @@
+# timehat-grandmaster
+
+A **Stratum-1 GPS time server and PTP grandmaster** built on a
+Raspberry Pi 5 with the [Time Appliances Project
+TimeHAT](https://github.com/Time-Appliances-Project/TimeHAT)
+(Intel i226 NIC + u-blox ZED-F9T GNSS) running Debian 13.
+
+It serves time to a LAN three ways at once:
+
+- **NTP** (classic, for everything)
+- **NTS** (authenticated NTP, RFC 8915 — clients can verify they're
+  talking to *your* server, not a spoofed one)
+- **PTP / IEEE 1588v2** (hardware-timestamped, sub-microsecond for
+  capable clients)
+
+The system clock is disciplined directly from the GNSS **1 PPS** signal
+captured in the i226's hardware clock (PHC), giving sub-microsecond
+accuracy to UTC with the public internet only as an authenticated
+fallback.
+
+> This repo is a sanitized, reusable copy of a working home-lab setup.
+> Replace the example IP addresses, interface names and the antenna
+> cable length with your own. **No secrets, keys or coordinates are
+> included.**
+
+---
+
+## What you get
+
+| Metric | Typical observed value |
+|---|---|
+| Reference | GNSS 1 PPS, **Stratum 1** |
+| chrony RMS offset to UTC | **< 1 µs** (≈ 850 ns) |
+| PPS sample jitter | **±55 ns** |
+| ts2phc servo (PHC discipline) | **±8 ns** |
+| ptp4l grandmaster clockClass | **6** (locked to primary ref) |
+| ptp4l clockAccuracy | **0x21** (≤ 100 ns) |
+| GNSS receiver self-reported time accuracy | **≈ 17 ns** |
+
+---
+
+## Hardware
+
+- **Raspberry Pi 5** (4 GB+).
+- **TimeHAT** by the Time Appliances Project — carries an **Intel i226**
+  2.5 GbE NIC (with hardware PTP clock + SDP pins) and a **u-blox
+  ZED-F9T-20B** multi-band timing GNSS receiver. The GNSS 1 PPS is wired
+  into an i226 SDP pin so it can be timestamped in hardware.
+- **Active multi-band GNSS antenna** with a clear sky view. This build
+  uses an ArduSimple "Budget Survey" triple-band antenna (active, 40 dB
+  LNA, 2.5 m cable) — see [docs/calibration.md](docs/calibration.md).
+- microSD card, USB-C PSU, and ideally a case with the antenna mounted
+  outdoors / on a window with sky view.
+
+The Pi's **onboard NIC (`eth0`)** is used for management/SSH and for
+reaching the upstream NTS fallback servers. The **i226 (`eth1`)** serves
+PTP and NTP to the LAN and does the hardware timestamping.
+
+---
+
+## Architecture — the time discipline chain
+
+```
+ GNSS (ZED-F9T)
+   │
+   ├── NMEA  /dev/ttyAMA0 ──► gpsd ──► chrony SOCK refclock (refid GPS, noselect)
+   │                                     └─ coarse ~100 ms: only the "which
+   │                                        second is it" anchor for PPS
+   │
+   ├── NMEA  ──► gpspipe │ socat PTY (/dev/gps-ts2phc) ──► ts2phc (time-of-day)
+   │
+   └── 1 PPS ──► i226 SDP pin ─┬─► /dev/pps0  ──► chrony PPS refclock (PRIMARY)
+                               │                  └─ disciplines the SYSTEM CLOCK
+                               │                     (sub-µs, "prefer")
+                               │
+                               └─► ts2phc ──► /dev/ptp0 (i226 PHC, freq-locked)
+                                                 │
+                                                 └─► ptp4l ──► PTPv2 grandmaster
+                                                              on eth1 (LAN)
+```
+
+Key idea: **two consumers of the same GNSS PPS.**
+
+1. **chrony** locks the **system clock** to PPS (`/dev/pps0`), using the
+   NMEA seconds-of-day only to label which second each pulse belongs to.
+   This is what `date`, NTP and NTS serve from.
+2. **ts2phc** locks the **i226 PHC** (`/dev/ptp0`) to the same PPS, and
+   **ptp4l** then announces that PHC to the network as a PTP grandmaster.
+
+chrony also keeps three **NTS-authenticated public servers** configured
+as `noselect`-able fallback (Cloudflare, Netnod, PTB). If the antenna
+ever fails, the box degrades gracefully to authenticated internet time
+instead of free-running.
+
+A deeper write-up is in [docs/architecture.md](docs/architecture.md).
+
+---
+
+## Repository layout
+
+```
+config/
+  chrony/chrony.conf            chrony: PPS primary, NMEA anchor, NTS fallback, NTS server
+  gpsd/gpsd                     /etc/default/gpsd
+  linuxptp/ptp4l.conf           minimal grandmaster ptp4l config (/etc/ptp4l.conf)
+  systemd/
+    ptp4l.service(.d)           ptp4l + ExecStartPost that sets GM dataset, hardening
+    ts2phc.service(.d)          ts2phc + chrony-ready gate, hardening
+    gpspipe-socat.service       NMEA → PTY bridge feeding ts2phc
+  boot/config.txt.snippet       device-tree overlays (i226 PCIe, UART, disable-wifi)
+  ublox/zed-f9t-timing.md       ubxtool commands: time-pulse config + cable-delay calibration
+docs/
+  architecture.md              roles, dual-NIC design, ARP isolation
+  calibration.md               antenna cable-delay (ANT_CABLEDELAY) calibration
+  kernel-notes.md              IMPORTANT: the i226 EXTTS / kernel 6.18 footgun + pinning
+slides/
+  presentation.md              Marp slide deck for talks
+```
+
+---
+
+## Installation outline
+
+> Tested on Debian 13 (Trixie) on a Raspberry Pi 5. Commands assume you
+> are root or using `sudo`. Adjust interface names (`eth1`) and IPs.
+
+1. **Base OS + packages**
+
+   ```sh
+   apt-get update
+   apt-get install -y chrony gpsd gpsd-clients pps-tools linuxptp socat
+   ```
+
+2. **Device tree** — append [`config/boot/config.txt.snippet`](config/boot/config.txt.snippet)
+   to `/boot/firmware/config.txt`. The critical line is
+   `dtoverlay=pciex1-compat-pi5,mmio-hi`, which makes the i226 PHC appear
+   as `/dev/ptp0`. Also enables the GNSS UART and disables onboard Wi-Fi.
+   Reboot.
+
+3. **GNSS receiver** — wire the antenna, then configure the ZED-F9T time
+   pulse and **calibrate the antenna cable delay** following
+   [`config/ublox/zed-f9t-timing.md`](config/ublox/zed-f9t-timing.md).
+
+4. **gpsd** — install `config/gpsd/gpsd` to `/etc/default/gpsd`
+   (`DEVICES="/dev/ttyAMA0"`, 38400 baud). Enable `gpsd`.
+
+5. **chrony** — install `config/chrony/chrony.conf`. Edit the
+   `bindaddress` / `allow` lines for your network. For NTS *serving* you
+   need a TLS cert (e.g. Let's Encrypt) referenced by `ntsservercert` /
+   `ntsserverkey`; remove that block if you only want plain NTP.
+
+6. **PTP** — install `config/linuxptp/ptp4l.conf` to `/etc/ptp4l.conf`
+   and the systemd units from `config/systemd/`. Then:
+
+   ```sh
+   systemctl daemon-reload
+   systemctl enable --now gpspipe-socat ts2phc ptp4l
+   systemctl restart chrony
+   ```
+
+7. **Pin the kernel** — read [docs/kernel-notes.md](docs/kernel-notes.md)
+   **before** your next kernel upgrade. The i226 PPS-capture path can
+   break on newer kernels; pin a known-good kernel and keep a fallback.
+
+---
+
+## Verifying it works
+
+```sh
+# System clock locked to PPS, Stratum 1?
+chronyc tracking            # Reference ID = PPS, Stratum 1, offset < 1 µs
+chronyc sources -v          # "#* PPS" should be the selected source
+
+# Is the GNSS PPS actually pulsing?
+sudo ppstest /dev/pps0      # one assert per second
+
+# Is the PHC disciplined?
+journalctl -u ts2phc -n 5   # "offset <N> s2" with small N = servo locked
+
+# Are we a PTP grandmaster?
+sudo pmc -u -b 0 'GET PORT_DATA_SET'            # portState MASTER
+sudo pmc -u -b 0 'GET GRANDMASTER_SETTINGS_NP'  # clockClass 6, accuracy 0x21
+
+# GNSS health
+gpspipe -w -n 10            # mode 3 = 3D fix
+```
+
+---
+
+## Gotchas worth knowing
+
+- **Kernel 6.18+ breaks i226 PPS capture** (the `PTP_EXTTS_REQUEST2:
+  Operation not supported` regression). This is the single most important
+  thing in this repo — see [docs/kernel-notes.md](docs/kernel-notes.md).
+- **The PPS arrives "10 ms late"** in chrony, on purpose. The ZED-F9T
+  time pulse is 10 ms wide and the falling edge is captured, so
+  `chrony.conf` carries `offset 0.010` to put it back on the second. Don't
+  "fix" it.
+- **Antenna cable delay defaults to 50 ns**, which assumes ~10 m of coax.
+  Short cables should be recalibrated — see
+  [docs/calibration.md](docs/calibration.md).
+- **Two NICs on one subnet** need ARP isolation so each NIC only answers
+  for its own IP — see [docs/architecture.md](docs/architecture.md).
+
+---
+
+## Credits & references
+
+- [Time Appliances Project — TimeHAT / TimeNIC](https://github.com/Time-Appliances-Project)
+- [Jeff Geerling — time-pi](https://github.com/geerlingguy/time-pi) and
+  [the i226 rising-edge issue](https://github.com/geerlingguy/time-pi/issues/15)
+- [chrony](https://chrony-project.org/), [linuxptp](https://linuxptp.sourceforge.net/),
+  [gpsd](https://gpsd.gitlab.io/gpsd/)
+- u-blox ZED-F9T integration manual & interface description
+
+## License
+
+[MIT](LICENSE) — use it, fork it, build your own clock.

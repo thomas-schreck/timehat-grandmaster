@@ -1,0 +1,24 @@
+# /etc/systemd/system/ts2phc.service
+# Disciplines the i226 PHC (/dev/ptp0) from the GNSS 1 PPS.
+#   -s generic        : external 1 PPS source captured via the PHC (EXTTS)
+#   --ts2phc.pin_index : the i226 SDP pin the PPS is wired to (2 here)
+# The PPS time-of-day comes from gpsd via the gpspipe-socat PTY bridge.
+# Change eth1 to your i226 interface name.
+[Unit]
+Description=ts2phc GPS to PHC sync
+After=network-online.target
+Requires=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/phc_ctl eth1 "set;" adj 37
+ExecStart=/usr/sbin/ts2phc \
+  -c /dev/ptp0 \
+  -s generic \
+  -l 6 \
+  --ts2phc.pin_index 2
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target
