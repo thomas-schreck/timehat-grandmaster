@@ -4,6 +4,11 @@
 #   --ts2phc.pin_index : the i226 SDP pin the PPS is wired to (2 here)
 # The PPS time-of-day comes from gpsd via the gpspipe-socat PTY bridge.
 # Change eth1 to your i226 interface name.
+#
+# NOTE: the ExecStart below asks for the rising edge only (linuxptp's
+# default). The i226 cannot do that -- see docs/kernel-notes.md. The
+# drop-in ts2phc.service.d/30-both-edge.conf overrides it with both-edge
+# capture; that drop-in is mandatory on kernel 6.18+ and harmless before.
 [Unit]
 Description=ts2phc GPS to PHC sync
 After=network-online.target

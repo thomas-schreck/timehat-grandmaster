@@ -28,9 +28,16 @@ second:
 | `CFG-TP-LEN_LOCK_TP1` | 10000 | 10 000 µs = **10 ms pulse width** (locked) |
 | `CFG-TP-FREQ_LOCK_TP1` | 1 | period expressed as frequency (1 Hz) |
 
-> The **10 ms pulse width** is why `chrony.conf` carries `offset 0.010`
-> (the falling edge is captured ~10 ms after the second). See
-> docs/architecture.md.
+> The **10 ms pulse width** matters twice.
+>
+> 1. ts2phc needs it in `--ts2phc.pulsewidth` (10 000 µs = **10000000 ns**)
+>    to tell the two captured edges apart and discard the wrong one.
+> 2. If your kernel timestamps the **late** edge, `chrony.conf` has to
+>    compensate it with `offset 0.010`. Which edge you get is kernel-
+>    dependent — check `ppstest /dev/pps0` instead of assuming.
+>
+> Note that `CFG-TP-POL_TP1 = 1` puts the **rising** edge on the second, so
+> the late edge is the falling one. See docs/kernel-notes.md.
 
 Query the whole time-pulse group at once:
 

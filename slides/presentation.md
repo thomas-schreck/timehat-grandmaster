@@ -118,7 +118,7 @@ Same GPS PPS → two daemons → two clocks → two protocols.
 ## chrony's three refclocks
 
 ```conf
-refclock PPS  /dev/pps0  lock GPS prefer refid PPS offset 0.010
+refclock PPS  /dev/pps0  lock GPS prefer refid PPS   # +offset on some kernels
 refclock SOCK ...chrony.sock refid GPS precision 1e-1 noselect
 refclock PHC  /dev/ptp0  ... noselect
 ```
@@ -129,30 +129,41 @@ refclock PHC  /dev/ptp0  ... noselect
 
 ---
 
-## Gotcha #1: the PPS is "10 ms late" — on purpose
+## Gotcha #1: the "10 ms late" PPS — and who decides it
 
-- The ZED-F9T time pulse is **10 ms wide**; the **falling edge** gets
-  captured.
-- So `ppstest` shows the pulse ~9.999 ms *after* the second.
-- `chrony.conf` adds it back: `offset 0.010`.
+- The pulse is **10 ms wide**, rising edge on the second (`POL_TP1=1`).
+- **Which edge you get is up to the kernel driver**, not the receiver:
+  - 6.12.75 → `ppstest` shows `x.0099…` → chrony needs `offset 0.010`
+  - 6.18.34 → `x.0000…` → that same line makes you **10 ms wrong**
+- Same box, same cabling, same ts2phc config. It's a calibration.
 
-> Don't "fix" this. Sanity check: your independent NTS servers scatter
-> symmetrically around zero, not biased by 10 ms.
+> You cannot see it from inside: with the stale offset chrony reported
+> `Stratum 1, PPS -43 ns` while three NTS servers said `+9.7 ms`.
+> Check `chronyc sourcestats`, not `chronyc tracking`.
 
 ---
 
-## Gotcha #2: kernels 6.18+ break i226 PPS capture 💥
+## Gotcha #2: ts2phc asks for something the i226 can't do 💥
 
 ```
 ts2phc: PTP_EXTTS_REQUEST2 failed: Operation not supported
 ```
 
-- 6.18 enforces strict EXTTS flag validation.
-- i226 only does **both-edge** capture; ts2phc asks **rising-only**.
+- linuxptp defaults to **rising-only**; the i226 does **both-edge or
+  nothing**, so igc returns `-EOPNOTSUPP`.
+- The rejection is **not new** — same code in 6.12 and 6.18. Older point
+  releases simply hadn't received it yet.
 - PPS dies → chrony drops to Stratum 2. **The whole clock degrades.**
 
-**Mitigation:** pin a known-good kernel (6.12.x), keep a fallback image,
-re-test on each bump. *(see `docs/kernel-notes.md`)*
+**Fix — one drop-in, not a pinned kernel:**
+
+```
+--ts2phc.extts_polarity both --ts2phc.pulsewidth 10000000
+```
+
+> Pinning 6.12 only buys time: the same check is already in `rpi-6.12.y`.
+> 19 h on 6.18.34: servo never left `s2`, worst offset 13 ns.
+> *(see `docs/kernel-notes.md`)*
 
 ---
 

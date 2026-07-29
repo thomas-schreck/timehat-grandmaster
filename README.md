@@ -105,7 +105,7 @@ config/
   linuxptp/ptp4l.conf           minimal grandmaster ptp4l config (/etc/ptp4l.conf)
   systemd/
     ptp4l.service(.d)           ptp4l + ExecStartPost that sets GM dataset, hardening
-    ts2phc.service(.d)          ts2phc + chrony-ready gate, hardening
+    ts2phc.service(.d)          ts2phc + chrony-ready gate, both-edge PPS, hardening
     gpspipe-socat.service       NMEA → PTY bridge feeding ts2phc
     rtc-sync.service / .timer   write GPS-disciplined clock back to the RTC (gated on sync)
   sysctl/
@@ -117,7 +117,7 @@ config/
 docs/
   architecture.md              roles, dual-NIC design, ARP isolation
   calibration.md               antenna cable-delay (ANT_CABLEDELAY) calibration
-  kernel-notes.md              IMPORTANT: the i226 EXTTS / kernel 6.18 footgun + pinning
+  kernel-notes.md              IMPORTANT: i226 EXTTS, both-edge fix, the kernel-dependent 10 ms
 monitoring/                    optional Prometheus stack (collector + exporters + metrics)
 slides/
   presentation.md              Marp slide deck for talks
@@ -172,9 +172,11 @@ slides/
    - `config/systemd/rtc-sync.{service,timer}` to keep the RTC fresh.
    - Optional Prometheus monitoring: see [monitoring/](monitoring/).
 
-8. **Pin the kernel** — read [docs/kernel-notes.md](docs/kernel-notes.md)
-   **before** your next kernel upgrade. The i226 PPS-capture path can
-   break on newer kernels; pin a known-good kernel and keep a fallback.
+8. **Read [docs/kernel-notes.md](docs/kernel-notes.md) before your next
+   kernel upgrade.** Install `ts2phc.service.d/30-both-edge.conf` (both-edge
+   PPS capture) — mandatory on 6.18+, harmless before — and check whether
+   your kernel needs chrony's `offset 0.010`. Keep a fallback of **both**
+   `kernel_2712.img` and `initramfs_2712`.
 
 ---
 
@@ -203,13 +205,19 @@ gpspipe -w -n 10            # mode 3 = 3D fix
 
 ## Gotchas worth knowing
 
-- **Kernel 6.18+ breaks i226 PPS capture** (the `PTP_EXTTS_REQUEST2:
-  Operation not supported` regression). This is the single most important
-  thing in this repo — see [docs/kernel-notes.md](docs/kernel-notes.md).
-- **The PPS arrives "10 ms late"** in chrony, on purpose. The ZED-F9T
-  time pulse is 10 ms wide and the falling edge is captured, so
-  `chrony.conf` carries `offset 0.010` to put it back on the second. Don't
-  "fix" it.
+- **ts2phc's default PPS request is one the i226 cannot serve.** It asks
+  for the rising edge only; the chip does both-edge or nothing. On kernel
+  6.18 that fails outright (`PTP_EXTTS_REQUEST2: Operation not supported`)
+  and takes chrony's PPS reference down with it. The fix is one drop-in
+  (`--ts2phc.extts_polarity both`), **not** a pinned kernel. This is the
+  single most important thing in this repo — see
+  [docs/kernel-notes.md](docs/kernel-notes.md).
+- **Whether the PPS arrives "10 ms late" depends on your kernel.** The
+  10 ms-wide pulse means the captured edge may be the late one, in which
+  case `chrony.conf` needs `offset 0.010` — 6.12.75 did, 6.18.34 must not.
+  Check with `ppstest /dev/pps0` after every kernel change and confirm the
+  absolute time against your NTS servers, because a 10 ms error is
+  invisible in `chronyc tracking`.
 - **Antenna cable delay defaults to 50 ns**, which assumes ~10 m of coax.
   Short cables should be recalibrated — see
   [docs/calibration.md](docs/calibration.md).

@@ -29,7 +29,7 @@ different daemons, because they serve different consumers.
 ### Why chrony uses three refclocks
 
 ```
-refclock PPS  /dev/pps0  lock GPS prefer refid PPS offset 0.010
+refclock PPS  /dev/pps0  lock GPS prefer refid PPS   # + "offset 0.010" on some kernels
 refclock SOCK /var/run/chrony.ttyAMA0.sock refid GPS precision 1e-1 noselect
 refclock PHC  /dev/ptp0  poll 0 dpoll -5 tai noselect
 ```
@@ -45,16 +45,30 @@ refclock PHC  /dev/ptp0  poll 0 dpoll -5 tai noselect
   you how the PTP clock is doing. It does **not** discipline the system
   clock (ts2phc owns the PHC).
 
-### The deliberate `offset 0.010`
+### The 10 ms question: `offset 0.010` is kernel-dependent
 
-The ZED-F9T time pulse (`CFG-TP-LEN_LOCK_TP1`) is **10 ms wide**, and on
-this hardware the **falling** edge is what ends up timestamped in
-`/dev/pps0`. So the captured "assert" lands ~9.999 ms *after* the top of
-the second (you can see this directly in `ppstest /dev/pps0`). The
-`offset 0.010` on the PPS refclock adds those 10 ms back, putting the
-reference on the true second. This is correct and intentional — verify it
-by checking that your three independent NTS servers scatter symmetrically
-around zero (they will), not biased by 10 ms.
+The ZED-F9T time pulse (`CFG-TP-LEN_LOCK_TP1`) is **10 ms wide** with the
+**rising** edge on the top of the second (`CFG-TP-POL_TP1 = 1`). Which of
+the two edges ends up timestamped in `/dev/pps0` is decided by the **igc
+driver**, not by the receiver or the HAT — and it has changed between
+kernels:
+
+| Kernel | `ppstest /dev/pps0` assert | `offset 0.010` |
+|---|---|---|
+| 6.12.75 | `x.009999…` — the late edge | **required** |
+| 6.18.34 | `x.000000089` — on the second | **must be absent** |
+
+Both measured on the same box with the same receiver, cabling and ts2phc
+configuration. So treat this as a per-kernel calibration: run
+`ppstest /dev/pps0`, and add the offset only if the assert lands ~10 ms
+after the second.
+
+**Verify from outside the box.** With a stale offset, everything local
+looks perfect — `chronyc tracking` said `Stratum 1, PPS -43 ns` while the
+clock was ~9.7 ms slow. Only the three independent NTS servers exposed it
+(`chronyc sourcestats`: ptbtime1 `+9641 µs`, stable). A 10 ms error cannot
+be seen from the PPS numbers, because the PPS *is* the thing that's
+shifted. Full story in [kernel-notes.md](kernel-notes.md).
 
 ## ptp4l: announcing grandmaster quality
 
