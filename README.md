@@ -168,7 +168,12 @@ slides/
    - `config/sysctl/99-arp-isolation.conf` → `/etc/sysctl.d/` if you run
      two NICs on one subnet (skip on single-NIC).
    - `config/apt/99-no-autoreboot.conf` → `/etc/apt/apt.conf.d/` so the
-     box never auto-reboots itself.
+     box never auto-reboots itself. This is the safe default: a kernel
+     change can move the captured PPS edge, and the box then serves time
+     that is off by the pulse width while every local metric still looks
+     perfect. The reference box does allow auto-reboot — but only because
+     it compares its clock against two external NTS servers. See
+     [Auto-reboot: what this repo ships vs. what we run](docs/kernel-notes.md#auto-reboot-what-this-repo-ships-vs-what-we-run).
    - `config/systemd/rtc-sync.{service,timer}` to keep the RTC fresh.
    - Optional Prometheus monitoring: see [monitoring/](monitoring/).
 

@@ -207,6 +207,43 @@ The other honest caveat: we verified the *effect* of the kernel change
 (the delivered edge moved) rather than pinpointing the upstream commit
 responsible.
 
+## Auto-reboot: what this repo ships vs. what we run
+
+This repo ships [`config/apt/99-no-autoreboot.conf`](../config/apt/99-no-autoreboot.conf),
+which keeps unattended-upgrades from rebooting the box, and the setup steps
+tell you to install it. **That is still the right default, and it is not what
+the reference box does anymore.** Since 2026-07-29 it reboots itself at 04:30
+when a kernel update requires it. Rather than leave that divergence
+undocumented, here is the reasoning — and the precondition.
+
+**Why a time server usually must not auto-reboot.** A kernel change can move
+the PPS edge that reaches `/dev/pps0` (that is the whole point of the section
+above). Afterwards the box serves time that is off by the pulse width — 10 ms
+here — while every local metric looks perfect: chrony reports `Stratum 1` with
+a sub-microsecond offset, ts2phc sits in servo state `s2`, the PPS source is
+selected. An unattended reboot can therefore turn a healthy grandmaster into a
+confidently wrong one, and nothing on the box notices.
+
+**What makes it safe to allow anyway.** Exactly one thing: monitoring that
+compares the clock against sources *outside* the box. On the reference box that
+is a Prometheus rule which fires when **two independent NTS servers**
+simultaneously disagree by more than 3 ms for 15 minutes. Two, because a single
+server's network path is noisy. It is paired with an inhibition on sustained
+WAN saturation, because a busy uplink skews NTP offset measurements by
+milliseconds all by itself — we measured 3–18 ms of apparent error during two
+multi-hour uploads while the local chain was provably clean.
+
+So the decision rule is:
+
+- **You monitor absolute time against ≥ 2 external servers** → letting the box
+  reboot itself is defensible. A broken kernel then costs you one alert and a
+  rollback, not a silent month.
+- **You don't** → keep `99-no-autoreboot.conf` and choose your reboots. Install
+  the updates, hold the reboot, and re-check `ppstest /dev/pps0` afterwards.
+
+Either way, keep a fallback kernel image *and its initramfs* (see above) and
+know your rollback before you need it.
+
 ## Confirming the diagnosis on your box
 
 ```sh
