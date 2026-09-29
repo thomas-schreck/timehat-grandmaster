@@ -240,6 +240,14 @@ gpspipe -w -n 10            # mode 3 = 3D fix
   [gpsd](https://gpsd.gitlab.io/gpsd/)
 - u-blox ZED-F9T integration manual & interface description
 
+Further reading:
+
+- [Jeff Geerling — A PTP Wall Clock is impractical and a little too precise](https://www.jeffgeerling.com/blog/2026/ptp-wall-clock-impractical-too-precise/)
+  and the matching [ptp-wallclock](https://github.com/Gemini2350/ptp-wallclock)
+  for a Raspberry Pi — a PTP client to show this grandmaster off
+- [NTPinfo (SIDN Labs)](https://ntpinfo.sidnlabs.nl/) — inspect public NTP
+  servers, handy for sanity-checking the NTS fallbacks
+
 ## License
 
 [MIT](LICENSE) — use it, fork it, build your own clock.
