@@ -95,9 +95,10 @@ best it can use.
 ```
 GNSS (ZED-F9T)
   ├─ NMEA  ─► gpsd ─► chrony SOCK   (which second is it? — coarse anchor)
-  ├─ NMEA  ─► gpspipe│socat PTY ─► ts2phc (time-of-day)
   └─ 1 PPS ─► i226 pin ─┬─► /dev/pps0 ─► chrony ─► SYSTEM CLOCK ─► NTP/NTS
                         └─► ts2phc ─► /dev/ptp0 (PHC) ─► ptp4l ─► PTP LAN
+                              ▲
+              SYSTEM CLOCK ───┘ time-of-day (ts2phc -s generic)
 ```
 
 The **same pulse** disciplines two different clocks for two audiences.

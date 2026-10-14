@@ -67,13 +67,13 @@ PTP and NTP to the LAN and does the hardware timestamping.
    │                                     └─ coarse ~100 ms: only the "which
    │                                        second is it" anchor for PPS
    │
-   ├── NMEA  ──► gpspipe │ socat PTY (/dev/gps-ts2phc) ──► ts2phc (time-of-day)
-   │
    └── 1 PPS ──► i226 SDP pin ─┬─► /dev/pps0  ──► chrony PPS refclock (PRIMARY)
                                │                  └─ disciplines the SYSTEM CLOCK
                                │                     (sub-µs, "prefer")
                                │
                                └─► ts2phc ──► /dev/ptp0 (i226 PHC, freq-locked)
+                                    ▲            │
+                SYSTEM CLOCK ───────┘ time-of-day (ts2phc -s generic)
                                                  │
                                                  └─► ptp4l ──► PTPv2 grandmaster
                                                               on eth1 (LAN)
@@ -106,7 +106,6 @@ config/
   systemd/
     ptp4l.service(.d)           ptp4l + ExecStartPost that sets GM dataset, hardening
     ts2phc.service(.d)          ts2phc + chrony-ready gate, both-edge PPS, hardening
-    gpspipe-socat.service       NMEA → PTY bridge feeding ts2phc
     rtc-sync.service / .timer   write GPS-disciplined clock back to the RTC (gated on sync)
   sysctl/
     99-arp-isolation.conf       dual-NIC same-subnet ARP isolation
@@ -134,7 +133,7 @@ slides/
 
    ```sh
    apt-get update
-   apt-get install -y chrony gpsd gpsd-clients pps-tools linuxptp socat
+   apt-get install -y chrony gpsd gpsd-clients pps-tools linuxptp
    ```
 
 2. **Device tree** — append [`config/boot/config.txt.snippet`](config/boot/config.txt.snippet)
@@ -160,7 +159,7 @@ slides/
 
    ```sh
    systemctl daemon-reload
-   systemctl enable --now gpspipe-socat ts2phc ptp4l
+   systemctl enable --now ts2phc ptp4l
    systemctl restart chrony
    ```
 

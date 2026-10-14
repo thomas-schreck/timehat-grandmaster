@@ -2,7 +2,9 @@
 # Disciplines the i226 PHC (/dev/ptp0) from the GNSS 1 PPS.
 #   -s generic        : external 1 PPS source captured via the PHC (EXTTS)
 #   --ts2phc.pin_index : the i226 SDP pin the PPS is wired to (2 here)
-# The PPS time-of-day comes from gpsd via the gpspipe-socat PTY bridge.
+# With -s generic, ts2phc takes the time-of-day for each pulse from the
+# system clock (CLOCK_REALTIME), not from NMEA. That is why the drop-in
+# waits for chrony to be synced before ts2phc starts.
 # Change eth1 to your i226 interface name.
 #
 # NOTE: the ExecStart below asks for the rising edge only (linuxptp's

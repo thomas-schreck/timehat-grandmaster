@@ -22,9 +22,8 @@ different daemons, because they serve different consumers.
 |---|---|---|---|
 | `gpsd` | — | ZED-F9T NMEA on `/dev/ttyAMA0` | a coarse time + the chrony SOCK |
 | `chrony` | system clock | `/dev/pps0` (PPS) + NMEA anchor | NTP / NTS to the LAN |
-| `ts2phc` | `/dev/ptp0` (PHC) | `/dev/pps0` (PPS) + NMEA time-of-day | the PHC for ptp4l |
+| `ts2phc` | `/dev/ptp0` (PHC) | PPS on the i226 pin (EXTTS) + system clock time-of-day | the PHC for ptp4l |
 | `ptp4l` | — | `/dev/ptp0` | PTPv2 grandmaster on `eth1` |
-| `gpspipe`+`socat` | — | gpsd | a raw NMEA PTY for ts2phc |
 
 ### Why chrony uses three refclocks
 
