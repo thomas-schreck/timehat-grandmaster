@@ -111,6 +111,7 @@ config/
     99-arp-isolation.conf       dual-NIC same-subnet ARP isolation
     50-hardening.conf           generic kernel/network hardening
   apt/99-no-autoreboot.conf     unattended-upgrades: install, but never auto-reboot
+                                (safe default; the reference box auto-reboots, see step 7)
   boot/config.txt.snippet       device-tree overlays (i226 PCIe, UART, disable-wifi)
   ublox/zed-f9t-timing.md       ubxtool commands: time-pulse config + cable-delay calibration
 docs/
