@@ -1,15 +1,25 @@
 #!/bin/bash
 # Health-monitoring textfile collector for the time stack
-# (gpsd, ts2phc, ptp4l). Exposes Prometheus metrics via the
-# node_exporter textfile collector. Install to /usr/local/sbin/ and run
-# from time-stack-collector.timer.
+# (gpsd, ZED-F9T receiver, ts2phc, chrony as server, ptp4l). Exposes
+# Prometheus metrics via the node_exporter textfile collector. Install to
+# /usr/local/sbin/ and run from time-stack-collector.timer (every 30 s, as
+# root: journalctl, chronyc serverstats/clients and pmc SET need it).
 #
-# Requires: gpsd-clients (gpspipe), jq, linuxptp (pmc), node_exporter
-# with --collector.textfile.directory set to OUT_DIR below.
+# It also MANAGES the PTP clockClass that ptp4l announces (6 locked,
+# 7 holdover, 248 not synchronised), see the last section and
+# docs/architecture.md. Without this collector ptp4l stays at 248.
+#
+# Requires: gpsd-clients (gpspipe, ubxtool), jq, chrony, linuxptp (pmc),
+# node_exporter with a --collector.textfile.directory for OUT_DIR below
+# (monitoring/prometheus-node-exporter.default), and the tmpfiles.d entry
+# that creates OUT_DIR at boot (monitoring/tmpfiles.d/).
 
 set -u
 
-OUT_DIR="/var/lib/prometheus/node-exporter"
+# In RAM (tmpfs) instead of on the SD card. The file is rewritten every
+# 30 s and is back 30 s after a boot, so nothing needs to persist.
+# node-exporter reads this directory as a second textfile directory.
+OUT_DIR="/run/prometheus-textfile"
 OUT="${OUT_DIR}/time-stack.prom"
 TMP="$(mktemp -p "$OUT_DIR" -t time-stack.XXXXXX.tmp)"
 trap 'rm -f "$TMP"' EXIT
@@ -45,8 +55,12 @@ else
 fi
 
 if [[ -n "$sky" ]]; then
-    used=$(jq -r '.uSat // 0' <<< "$sky" 2>/dev/null || echo 0)
-    visible=$(jq -r '.nSat // 0' <<< "$sky" 2>/dev/null || echo 0)
+    # gpsd sends several SKY reports per second, some without uSat and some
+    # with partial counts (seen: 41 and 26 alternating). The first one alone
+    # sometimes gave 0 despite a 3D fix, hence the maximum.
+    used=$(grep '"class":"SKY"' <<< "$gps_json" | jq -r '.uSat // empty' 2>/dev/null | sort -n | tail -1)
+    visible=$(grep '"class":"SKY"' <<< "$gps_json" | jq -r '.nSat // empty' 2>/dev/null | sort -n | tail -1)
+    used=${used:-0}; visible=${visible:-0}
     emit "gpsd_satellites_used ${used}"
     emit "gpsd_satellites_visible ${visible}"
 else
@@ -54,6 +68,87 @@ else
     emit "gpsd_satellites_visible 0"
 fi
 
+
+# ---- signal strength per constellation -------------------------------------
+# From the SKY reports already read above: mean and max C/N0 of the satellites
+# in the solution. Aggregated per constellation to keep the series count small.
+sky_sats=$(grep '"class":"SKY"' <<< "$gps_json" | grep '"satellites"' | tail -1)
+if [[ -n "$sky_sats" ]]; then
+    emit '# HELP gpsd_snr_used_mean_dbhz Mean C/N0 of satellites used in the solution, by constellation.'
+    emit '# TYPE gpsd_snr_used_mean_dbhz gauge'
+    emit '# HELP gpsd_snr_used_max_dbhz Max C/N0 of satellites used in the solution, by constellation.'
+    emit '# TYPE gpsd_snr_used_max_dbhz gauge'
+    emit '# HELP gpsd_satellites_used_by_gnss Satellites used in the solution, by constellation.'
+    emit '# TYPE gpsd_satellites_used_by_gnss gauge'
+    jq -r '
+      def name: {"0":"GPS","1":"SBAS","2":"Galileo","3":"BeiDou","5":"QZSS","6":"GLONASS","7":"NavIC"}[tostring] // "other";
+      [.satellites[] | select(.used == true and (.ss // 0) > 0)] as $u
+      | (($u | group_by(.gnssid)[] | [(.[0].gnssid | name), length, (map(.ss) | add / length), (map(.ss) | max)]),
+         (if ($u | length) > 0 then ["all", ($u | length), ($u | map(.ss) | add / length), ($u | map(.ss) | max)] else empty end))
+      | "gpsd_snr_used_mean_dbhz{gnss=\"\(.[0])\"} \(.[2] * 10 | round / 10)",
+        "gpsd_snr_used_max_dbhz{gnss=\"\(.[0])\"} \(.[3])",
+        "gpsd_satellites_used_by_gnss{gnss=\"\(.[0])\"} \(.[1])"
+    ' <<< "$sky_sats" 2>/dev/null >> "$TMP"
+fi
+
+# ---- receiver RF, jamming and spoofing (u-blox ZED-F9T) ---------------------
+# Polls UBX-MON-RF and UBX-NAV-STATUS through gpsd (read only, ~2.5 s).
+# -P: protocol version of the receiver (MON-VER PROTVER, 29.25 for TIM 2.25
+# firmware; check yours with "ubxtool -p MON-VER").
+# ubxtool (Python) costs ~2.5 s of CPU and warmed the Pi by 2-3 degC when run
+# every 30 s. So poll at most every 5 min and keep the result in a cache
+# next to the .prom files (RAM); node-exporter only reads *.prom.
+UBX_CACHE="${OUT_DIR}/gnss-ubx.cache"
+ubx_age=$(( $(date +%s) - $(stat -c %Y "$UBX_CACHE" 2>/dev/null || echo 0) ))
+if (( ubx_age >= 290 )); then
+MAIN_TMP="$TMP"
+TMP="$(mktemp -p "$OUT_DIR" -t gnss-ubx.XXXXXX.tmp)"
+ubx=$(timeout 5 ubxtool -P 29.25 -p MON-RF -p NAV-STATUS -w 2.5 2>/dev/null || true)
+emit '# HELP gnss_ubx_poll_success 1 if the UBX poll of MON-RF and NAV-STATUS returned both.'
+emit '# TYPE gnss_ubx_poll_success gauge'
+if grep -q jamInd <<< "$ubx" && grep -q 'UBX-NAV-STATUS' <<< "$ubx"; then
+    emit "gnss_ubx_poll_success 1"
+    emit '# HELP gnss_rf_jamming_indicator CW jamming indicator per RF block (0 = none, 255 = strong).'
+    emit '# TYPE gnss_rf_jamming_indicator gauge'
+    emit '# HELP gnss_rf_jamming_state Receiver jamming state per RF block (0=unknown or disabled,1=ok,2=warning,3=critical).'
+    emit '# TYPE gnss_rf_jamming_state gauge'
+    emit '# HELP gnss_rf_noise_per_ms Noise level per RF block as measured by the receiver.'
+    emit '# TYPE gnss_rf_noise_per_ms gauge'
+    emit '# HELP gnss_rf_agc_ratio AGC monitor per RF block, agcCnt/8191 (0..1).'
+    emit '# TYPE gnss_rf_agc_ratio gauge'
+    emit '# HELP gnss_rf_antenna_status Antenna supervisor state per RF block (0=INIT,1=DONTKNOW,2=OK,3=SHORT,4=OPEN).'
+    emit '# TYPE gnss_rf_antenna_status gauge'
+    emit '# HELP gnss_rf_antenna_power Antenna power state per RF block (0=OFF,1=ON,2=DONTKNOW).'
+    emit '# TYPE gnss_rf_antenna_power gauge'
+    # blockId line: flags/antStatus/antPower, the next line: noise/agc/jamInd
+    awk '
+      /blockId/ { for (i=1;i<NF;i++) v[$i]=$(i+1); b=v["blockId"];
+                  f=tolower(v["flags"]); sub(/^(0)?x/,"",f); h=0;
+                  for (k=1;k<=length(f);k++) h=h*16+index("0123456789abcdef",substr(f,k,1))-1;
+                  js=h%4;
+                  printf "gnss_rf_jamming_state{block=\"%s\"} %d\n", b, js;
+                  printf "gnss_rf_antenna_status{block=\"%s\"} %s\n", b, v["antStatus"];
+                  printf "gnss_rf_antenna_power{block=\"%s\"} %s\n", b, v["antPower"]; next }
+      /jamInd/  { for (i=1;i<NF;i++) v[$i]=$(i+1);
+                  printf "gnss_rf_noise_per_ms{block=\"%s\"} %s\n", b, v["noisePerMS"];
+                  printf "gnss_rf_agc_ratio{block=\"%s\"} %.4f\n", b, v["agcCnt"]/8191;
+                  printf "gnss_rf_jamming_indicator{block=\"%s\"} %s\n", b, v["jamInd"] }
+    ' <<< "$ubx" >> "$TMP"
+    # NAV-STATUS flags2 bits 3..4 = spoofDetState
+    f2=$(grep -A1 'UBX-NAV-STATUS' <<< "$ubx" | grep -oE 'flags2 0x[0-9a-fA-F]+' | head -1 | awk '{print $2}')
+    if [[ -n "$f2" ]]; then
+        emit '# HELP gnss_spoofing_state Receiver spoofing detection (0=unknown or off,1=no spoofing,2=spoofing indicated,3=multiple indications).'
+        emit '# TYPE gnss_spoofing_state gauge'
+        emit "gnss_spoofing_state $(( (f2 >> 3) & 3 ))"
+    fi
+else
+    emit "gnss_ubx_poll_success 0"
+fi
+chmod 0644 "$TMP"
+mv "$TMP" "$UBX_CACHE"
+TMP="$MAIN_TMP"
+fi
+cat "$UBX_CACHE" >> "$TMP" 2>/dev/null || true
 # ---- ts2phc --------------------------------------------------------------
 emit '# HELP ts2phc_up ts2phc systemd service active (1) or not (0).'
 emit '# TYPE ts2phc_up gauge'
@@ -63,6 +158,8 @@ emit '# HELP ts2phc_master_offset_nanoseconds Latest PHC master offset reported 
 emit '# TYPE ts2phc_master_offset_nanoseconds gauge'
 emit '# HELP ts2phc_log_age_seconds Age in seconds of the last ts2phc servo log line.'
 emit '# TYPE ts2phc_log_age_seconds gauge'
+emit '# HELP ts2phc_frequency_ppb Latest ts2phc frequency correction of the PHC (I226 crystal vs GPS PPS), ppb.'
+emit '# TYPE ts2phc_frequency_ppb gauge'
 
 if systemctl is-active --quiet ts2phc; then
     emit "ts2phc_up 1"
@@ -94,10 +191,43 @@ if [[ -n "$ts2phc_line" ]]; then
     emit "ts2phc_servo_state ${state}"
     emit "ts2phc_master_offset_nanoseconds ${offset}"
     emit "ts2phc_log_age_seconds ${age}"
+    # "freq +146": only emitted when present, a missing value stays a gap
+    freq=$(echo "$ts2phc_line" | grep -oE "freq[[:space:]]+[+-]?[0-9]+" | awk '{print $2}' | head -1)
+    [[ -n "$freq" ]] && emit "ts2phc_frequency_ppb ${freq#+}"
 else
     emit "ts2phc_servo_state 0"
     emit "ts2phc_master_offset_nanoseconds 0"
     emit "ts2phc_log_age_seconds 9999"
+fi
+
+# ---- chrony as NTP server -------------------------------------------------
+# serverstats and clients need chronyd's command socket; over UDP chronyd
+# answers "501 Not authorised". This collector runs as root with a fixed
+# command, so chrony_exporter keeps running without admin rights on chronyd.
+ss=$(chronyc -c serverstats 2>/dev/null | head -1 || true)
+if [[ "$ss" =~ ^[0-9]+(,[0-9]+){7} ]]; then
+    IFS=, read -r ntp_rx ntp_drop _cmd_rx _cmd_drop _log_drop ntske_ok ntske_drop ntp_auth _rest <<<"$ss"
+    emit '# HELP chrony_server_ntp_packets_received_total NTP requests received by chronyd since it started.'
+    emit '# TYPE chrony_server_ntp_packets_received_total counter'
+    emit "chrony_server_ntp_packets_received_total ${ntp_rx}"
+    emit '# HELP chrony_server_ntp_packets_dropped_total NTP requests dropped (rate limit) since chronyd started.'
+    emit '# TYPE chrony_server_ntp_packets_dropped_total counter'
+    emit "chrony_server_ntp_packets_dropped_total ${ntp_drop}"
+    emit '# HELP chrony_server_ntp_authenticated_packets_total NTS-authenticated NTP requests since chronyd started.'
+    emit '# TYPE chrony_server_ntp_authenticated_packets_total counter'
+    emit "chrony_server_ntp_authenticated_packets_total ${ntp_auth}"
+    emit '# HELP chrony_server_ntske_connections_total NTS-KE connections since chronyd started, by result.'
+    emit '# TYPE chrony_server_ntske_connections_total counter'
+    emit "chrony_server_ntske_connections_total{result=\"accepted\"} ${ntske_ok}"
+    emit "chrony_server_ntske_connections_total{result=\"dropped\"} ${ntske_drop}"
+fi
+# clients CSV: address,ntp_hits,ntp_drops,interval,burst_interval,ntp_last_s,...
+cl=$(chronyc -c -n clients 2>/dev/null || true)
+if [[ -n "$cl" ]]; then
+    emit '# HELP chrony_server_clients Distinct NTP clients chronyd has seen, by last request (1h window or ever).'
+    emit '# TYPE chrony_server_clients gauge'
+    emit "chrony_server_clients{window=\"1h\"} $(awk -F, '$2>0 && $6<=3600' <<<"$cl" | wc -l)"
+    emit "chrony_server_clients{window=\"ever\"} $(awk -F, '$2>0' <<<"$cl" | wc -l)"
 fi
 
 # ---- ptp4l --------------------------------------------------------------
@@ -133,6 +263,75 @@ esac
 emit "ptp4l_port_state ${port_state}"
 emit "ptp4l_grandmaster_role ${gm}"
 
+
+# ---- PTP clock class follows ts2phc -------------------------------------
+# ptp4l starts as clockClass 248 ("not synchronised"). Announce 6 (locked to
+# GPS) only while ts2phc holds the PHC in s2 with a fresh servo line and a
+# small offset, 7 (holdover) once it was locked since ptp4l started and lost
+# it, 248 before the first lock. A static class 6 made clients trust a PHC
+# that was still settling after a boot, or had run away (seen once: -859 us).
+# Leap flags come from chrony. The lock is remembered per ptp4l PID in /run.
+# Holdover is limited: without GNSS lock the ZED-F9T sends no pulse at all
+# (CFG-TP-LEN_TP1 0), so the PHC free-runs on the I226 crystal with an
+# unknown drift. Holdover therefore announces accuracy "unknown" (0xFE) and
+# falls back to 248 after HOLDOVER_MAX_S without a fresh lock.
+# State file format: "<ptp4l PID> <epoch of the last locked run>".
+CLASS_STATE=/run/time-stack-ptp-class
+HOLDOVER_MAX_S=900
+ptp_pid=$(systemctl show -p MainPID --value ptp4l 2>/dev/null || echo 0)
+if [[ "${ptp_pid:-0}" -gt 0 ]]; then
+    mv_() { awk -v k="$1" '$1==k{print $2; exit}' "$TMP"; }
+    s_=$(mv_ ts2phc_servo_state); a_=$(mv_ ts2phc_log_age_seconds); u_=$(mv_ ts2phc_up)
+    o_=$(mv_ ts2phc_master_offset_nanoseconds); o_=${o_#-}
+    [[ "$o_" =~ ^[0-9]+$ ]] || o_=999999999
+    now_=$(date +%s)
+    cur=$(/usr/sbin/pmc -u -b 0 "GET GRANDMASTER_SETTINGS_NP" 2>/dev/null || true)
+    cur_class=$(awk '$1=="clockClass"{print $2}' <<< "$cur")
+    # ts2phc reports s2 within 2 s of a start while the offset is still
+    # several us (seen: -8291 ns, under 100 ns after ~10 s). Enter 6 only at
+    # |offset| <= 100 ns (clockAccuracy 0x21), keep it up to 1000 ns (a
+    # sensible "offset high" alert threshold) so a single noisy sample does
+    # not flap.
+    lim=100; [[ "$cur_class" == 6 ]] && lim=1000
+    locked=0
+    [[ "${u_:-0}" == 1 && "${s_:-0}" == 2 && "${a_:-9999}" -lt 75 ]] && (( o_ <= lim )) && locked=1
+    m_pid=""; m_lock=0
+    [[ -f "$CLASS_STATE" ]] && read -r m_pid m_lock < "$CLASS_STATE"
+    [[ "${m_lock:-}" =~ ^[0-9]+$ ]] || m_lock=0
+    if (( locked )); then want=6; echo "$ptp_pid $now_" > "$CLASS_STATE"
+    elif [[ "$m_pid" == "$ptp_pid" ]] && (( now_ - m_lock < HOLDOVER_MAX_S )); then want=7
+    else want=248; fi
+    leap61=0; leap59=0
+    case "$(chronyc tracking 2>/dev/null | awk -F': ' '/^Leap status/{print $2}')" in
+        "Insert second") leap61=1 ;;
+        "Delete second") leap59=1 ;;
+    esac
+    cur61=$(awk '$1=="leap61"{print $2}' <<< "$cur")
+    cur59=$(awk '$1=="leap59"{print $2}' <<< "$cur")
+    cur_acc=$(awk '$1=="clockAccuracy"{print $2}' <<< "$cur")
+    cur_ft=$(awk '$1=="frequencyTraceable"{print $2}' <<< "$cur")
+    [[ "$cur_acc" =~ ^0x[0-9a-fA-F]+$ ]] || cur_acc=0
+    case $want in
+        6)   acc=0x21; tt=1 ;;   # within 100 ns, time and frequency traceable to GPS
+        7)   acc=0xFE; tt=1 ;;   # holdover: still traceable, accuracy unknown
+        *)   acc=0xFE; tt=0 ;;   # not synchronised
+    esac
+    class_now=${cur_class:-}
+    if [[ -n "$cur_class" ]] && [[ "$cur_class" != "$want" || "$cur61" != "$leap61" || "$cur59" != "$leap59" \
+          || $(( cur_acc )) -ne $(( acc )) || "$cur_ft" != "$tt" ]]; then
+        if /usr/sbin/pmc -u -b 0 "SET GRANDMASTER_SETTINGS_NP clockClass $want clockAccuracy $acc offsetScaledLogVariance 0xffff currentUtcOffset 37 leap61 $leap61 leap59 $leap59 currentUtcOffsetValid 1 ptpTimescale 1 timeTraceable $tt frequencyTraceable $tt timeSource 0x20" >/dev/null 2>&1; then
+            logger -t time-stack-collector "PTP clockClass $cur_class -> $want (acc $acc, ts2phc s${s_:-?}, offset ${o_} ns, age ${a_:-?} s, leap61 $leap61 leap59 $leap59)"
+            class_now=$want
+        else
+            logger -p daemon.warning -t time-stack-collector "PTP clockClass $cur_class -> $want: pmc SET failed"
+        fi
+    fi
+    if [[ -n "$class_now" ]]; then
+        emit '# HELP ptp4l_clock_class clockClass the grandmaster announces (6 locked to GPS, 7 holdover up to 15 min, 248 not synchronised).'
+        emit '# TYPE ptp4l_clock_class gauge'
+        emit "ptp4l_clock_class ${class_now}"
+    fi
+fi
 duration_ns=$(( $(date +%s%N) - start_ns ))
 duration_s=$(awk "BEGIN { printf \"%.6f\", ${duration_ns}/1e9 }")
 emit '# HELP time_collector_duration_seconds Wall-clock duration of the last collector run.'

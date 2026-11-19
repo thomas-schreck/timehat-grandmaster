@@ -1,4 +1,9 @@
 # /etc/default/prometheus-node-exporter
-# Bind node_exporter to the mgmt IP (change 192.168.1.10) and point the
-# textfile collector at the directory the time-stack-collector writes to.
-ARGS="--web.listen-address=192.168.1.10:9100 --collector.textfile.directory=/var/lib/prometheus/node-exporter"
+# Bind node_exporter to the mgmt IP (change 192.168.1.10) and give the
+# textfile collector two directories:
+#   /var/lib/prometheus/node-exporter  on disk, for rarely written files
+#                                      that must survive a reboot
+#   /run/prometheus-textfile           tmpfs, for files rewritten every few
+#                                      seconds (time-stack.prom), so they
+#                                      do not wear the SD card
+ARGS="--web.listen-address=192.168.1.10:9100 --collector.textfile.directory=/var/lib/prometheus/node-exporter --collector.textfile.directory=/run/prometheus-textfile"
