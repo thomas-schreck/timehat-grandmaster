@@ -24,6 +24,12 @@ different daemons, because they serve different consumers.
 | `chrony` | system clock | `/dev/pps0` (PPS) + NMEA anchor | NTP / NTS to the LAN |
 | `ts2phc` | `/dev/ptp0` (PHC) | PPS on the i226 pin (EXTTS) + system clock time-of-day | the PHC for ptp4l |
 | `ptp4l` | — | `/dev/ptp0` | PTPv2 grandmaster on `eth1` |
+| `time-stack-collector` | — | ts2phc servo state, chrony leap status | the clockClass ptp4l announces (+ metrics) |
+
+`ts2phc -s generic` takes the time of day for each pulse from the **system
+clock**, i.e. from what chrony has already locked to GPS. No NMEA feed is
+involved. (Earlier versions of this repo shipped a gpspipe/socat PTY bridge
+for ts2phc; with `-s generic` it was never read, and it has been removed.)
 
 ### Why chrony uses three refclocks
 
@@ -69,29 +75,63 @@ clock was ~9.7 ms slow. Only the three independent NTS servers exposed it
 be seen from the PPS numbers, because the PPS *is* the thing that's
 shifted. Full story in [kernel-notes.md](kernel-notes.md).
 
-## ptp4l: announcing grandmaster quality
+## ptp4l: a clock class that tells the truth
 
-`ptp4l` by itself starts as a generic clock. The grandmaster *quality*
-(what BMCA advertises to the network) is set right after start by the
-`ExecStartPost` in `ptp4l.service`:
+The clockClass a grandmaster announces is what PTP clients and BMCA use to
+decide whether to trust it. Announcing a static `clockClass 6` ("locked to
+a primary reference") is easy and wrong: right after a boot ts2phc reports
+servo state `s2` within ~2 s while the PHC offset is still several
+microseconds, and on the reference box a PHC once ran away to −859 µs while
+the configuration kept claiming class 6.
 
-```
-pmc -u -b 0 "SET GRANDMASTER_SETTINGS_NP \
-  clockClass 6 clockAccuracy 0x21 ... currentUtcOffset 37 \
-  currentUtcOffsetValid 1 ptpTimescale 1 timeTraceable 1 timeSource 0x20"
-```
+So the class follows the actual state of the PHC:
 
-- `clockClass 6` = synchronized to a primary reference (GPS).
-- `clockAccuracy 0x21` = within 100 ns.
-- `timeSource 0x20` = GPS.
+| State | clockClass | clockAccuracy | time/frequencyTraceable |
+|---|---|---|---|
+| ptp4l just started, never locked | **248** (default) | 0xFE (unknown) | 0 / 0 |
+| ts2phc `s2`, servo line < 75 s old, \|offset\| ≤ 100 ns | **6** (locked to GPS) | 0x21 (≤ 100 ns) | 1 / 1 |
+| was locked since ptp4l started, lock lost < 15 min ago | **7** (holdover) | 0xFE (unknown) | 1 / 1 |
+| no lock for 15 min | **248** | 0xFE | 0 / 0 |
+
+How it is wired:
+
+- `ptp4l.conf` starts with `clockClass 248` / `clockAccuracy 0xFE`.
+- `ptp4l.service` starts after `ts2phc.service`; its `ExecStartPost` writes
+  the rest of the grandmaster dataset (UTC offset 37, PTP timescale, time
+  source GPS) with that same class 248. It is prefixed with `-`, so a pmc
+  hiccup never fails the unit — the config file already starts at 248.
+- [`monitoring/time-stack-collector`](../monitoring/time-stack-collector)
+  runs every 30 s, reads the latest ts2phc servo line and sets the class
+  with `pmc SET GRANDMASTER_SETTINGS_NP` when it differs. Every change is
+  logged (`journalctl -t time-stack-collector`) and exported as
+  `ptp4l_clock_class`.
+
+Details that matter:
+
+- **Hysteresis.** Class 6 is entered only at |offset| ≤ 100 ns (matching
+  clockAccuracy 0x21) and kept up to 1000 ns, so a single noisy sample does
+  not flap the class.
+- **Holdover is short on purpose.** Without a GNSS lock the ZED-F9T emits
+  no pulse at all, and the PHC free-runs on the i226 crystal with unknown
+  drift. Holdover therefore announces accuracy *unknown* and gives up after
+  15 minutes.
+- **Holdover is tied to the ptp4l process.** The last lock is remembered as
+  `<ptp4l PID> <epoch>` in `/run`; a restarted ptp4l starts at 248 again
+  instead of inheriting an old lock.
+- **Leap second flags** (`leap61`/`leap59`) are copied from chrony's
+  `Leap status`.
 - `currentUtcOffset 37` = TAI−UTC (PTP runs on TAI). ts2phc seeds the PHC
-  with `phc_ctl eth1 "set;" adj 37` for the same reason.
+  with `phc_ctl eth1 "set;" adj 37` for the same reason. `timeSource 0x20`
+  = GPS.
+
+On the reference box a reboot looks like this: ptp4l starts at 248, ts2phc
+reaches `s2`, and about 30 s later the collector announces class 6.
 
 ## ts2phc must wait for chrony
 
-`ts2phc` captures the *time of day* into the PHC at start. If it runs
-before chrony has stepped the system clock, a stale boot-time clock gets
-baked into the PHC and everything locks to the wrong second. The
+`ts2phc` takes the *time of day* for the PHC from the system clock. If it
+runs before chrony has stepped the system clock, a stale boot-time clock
+gets baked into the PHC and everything locks to the wrong second. The
 `ts2phc.service.d/10-wait-chrony.conf` drop-in therefore:
 
 1. orders `After=chrony.service`, and
@@ -133,3 +173,8 @@ If the antenna or GNSS fails, `/dev/pps0` stops pulsing and chrony falls
 back to the three **NTS-authenticated** internet servers — Stratum 2,
 millisecond-class, but still trustworthy (NTS prevents an attacker from
 feeding you forged time). The box never free-runs blindly.
+
+PTP degrades in the open, too: the PHC has no other reference, so ptp4l
+announces clockClass 7 (holdover, accuracy unknown) for up to 15 minutes
+and then 248. PTP clients with a better grandmaster available will switch;
+others at least know they are no longer following a GPS-locked clock.

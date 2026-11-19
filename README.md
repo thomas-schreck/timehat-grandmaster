@@ -33,8 +33,8 @@ fallback.
 | chrony RMS offset to UTC | **< 1 µs** (≈ 850 ns) |
 | PPS sample jitter | **±55 ns** |
 | ts2phc servo (PHC discipline) | **±8 ns** |
-| ptp4l grandmaster clockClass | **6** (locked to primary ref) |
-| ptp4l clockAccuracy | **0x21** (≤ 100 ns) |
+| ptp4l grandmaster clockClass | **6** while locked (dynamic: 7 holdover, 248 unlocked) |
+| ptp4l clockAccuracy | **0x21** (≤ 100 ns) while locked |
 | GNSS receiver self-reported time accuracy | **≈ 17 ns** |
 
 ---
@@ -84,8 +84,11 @@ Key idea: **two consumers of the same GNSS PPS.**
 1. **chrony** locks the **system clock** to PPS (`/dev/pps0`), using the
    NMEA seconds-of-day only to label which second each pulse belongs to.
    This is what `date`, NTP and NTS serve from.
-2. **ts2phc** locks the **i226 PHC** (`/dev/ptp0`) to the same PPS, and
+2. **ts2phc** locks the **i226 PHC** (`/dev/ptp0`) to the same PPS (taking
+   the time of day from the already-disciplined system clock), and
    **ptp4l** then announces that PHC to the network as a PTP grandmaster.
+   The clockClass it announces follows the ts2phc servo: 6 only while the
+   PHC is really locked, 7 for at most 15 min of holdover, 248 otherwise.
 
 chrony also keeps three **NTS-authenticated public servers** configured
 as `noselect`-able fallback (Cloudflare, Netnod, PTB). If the antenna
@@ -100,25 +103,37 @@ A deeper write-up is in [docs/architecture.md](docs/architecture.md).
 
 ```
 config/
-  chrony/chrony.conf            chrony: PPS primary, NMEA anchor, NTS fallback, NTS server
+  chrony/chrony.conf            chrony: PPS primary, NMEA anchor, NTS fallback, NTS server, rate limits
+  chrony/nts/install-le-cert.sh install a renewed NTS TLS cert safely (ACME deploy hook)
   gpsd/gpsd                     /etc/default/gpsd
-  linuxptp/ptp4l.conf           minimal grandmaster ptp4l config (/etc/ptp4l.conf)
+  linuxptp/ptp4l.conf           minimal grandmaster ptp4l config, starts as clockClass 248
   systemd/
-    ptp4l.service(.d)           ptp4l + ExecStartPost that sets GM dataset, hardening
+    ptp4l.service(.d)           ptp4l + GM dataset (UTC offset, time source), hardening
     ts2phc.service(.d)          ts2phc + chrony-ready gate, both-edge PPS, hardening
-    rtc-sync.service / .timer   write GPS-disciplined clock back to the RTC (gated on sync)
+    chrony.service.d/           hardening, Restart=on-failure
+    gpsd.service.d/             hardening, Restart=on-failure
+    gpsd-restart.{path,service} restart gpsd when chrony re-creates its SOCK socket
+    rtc-sync.service / .timer   write GPS-disciplined clock to the RTC every 6 h (gated on sync)
   sysctl/
     99-arp-isolation.conf       dual-NIC same-subnet ARP isolation
     50-hardening.conf           generic kernel/network hardening
+    60-sd-wear.conf             write back dirty pages every 60 s (SD-card wear)
   apt/99-no-autoreboot.conf     unattended-upgrades: install, but never auto-reboot
                                 (safe default; the reference box auto-reboots, see step 7)
-  boot/config.txt.snippet       device-tree overlays (i226 PCIe, UART, disable-wifi)
+  apt/54-sd-wear.conf           no source package cache (SD-card wear)
+  boot/config.txt.snippet       device-tree overlays (i226 PCIe, UART, no Wi-Fi/BT, headless)
+  fstab/root.snippet            root fs with noatime,commit=60
+  rpi/swap.conf.d/              rpi-swap: zram only, no swap file
+  audit/                        auditd: drop SERVICE_START/STOP records
+  logrotate/acme-sh             rotate the acme.sh log
   ublox/zed-f9t-timing.md       ubxtool commands: time-pulse config + cable-delay calibration
 docs/
-  architecture.md              roles, dual-NIC design, ARP isolation
+  architecture.md              roles, dynamic PTP clock class, dual-NIC design, ARP isolation
   calibration.md               antenna cable-delay (ANT_CABLEDELAY) calibration
   kernel-notes.md              IMPORTANT: i226 EXTTS, both-edge fix, the kernel-dependent 10 ms
-monitoring/                    optional Prometheus stack (collector + exporters + metrics)
+  operations.md                running it: restarts, NTS cert renewal, SD-card wear
+monitoring/                    Prometheus stack (collector + exporters + metrics); the
+                               collector also manages the PTP clockClass
 slides/
   presentation.md              Marp slide deck for talks
 ```
@@ -134,33 +149,39 @@ slides/
 
    ```sh
    apt-get update
-   apt-get install -y chrony gpsd gpsd-clients pps-tools linuxptp
+   apt-get install -y chrony gpsd gpsd-clients pps-tools linuxptp jq
    ```
 
 2. **Device tree** — append [`config/boot/config.txt.snippet`](config/boot/config.txt.snippet)
    to `/boot/firmware/config.txt`. The critical line is
    `dtoverlay=pciex1-compat-pi5,mmio-hi`, which makes the i226 PHC appear
-   as `/dev/ptp0`. Also enables the GNSS UART and disables onboard Wi-Fi.
-   Reboot.
+   as `/dev/ptp0`. Also enables the GNSS UART and disables onboard Wi-Fi
+   and Bluetooth. Reboot.
 
 3. **GNSS receiver** — wire the antenna, then configure the ZED-F9T time
    pulse and **calibrate the antenna cable delay** following
    [`config/ublox/zed-f9t-timing.md`](config/ublox/zed-f9t-timing.md).
 
 4. **gpsd** — install `config/gpsd/gpsd` to `/etc/default/gpsd`
-   (`DEVICES="/dev/ttyAMA0"`, 38400 baud). Enable `gpsd`.
+   (`DEVICES="/dev/ttyAMA0"`, 38400 baud), the drop-ins from
+   `config/systemd/gpsd.service.d/` and `gpsd-restart.{path,service}`.
+   Enable `gpsd` and `gpsd-restart.path`.
 
 5. **chrony** — install `config/chrony/chrony.conf`. Edit the
    `bindaddress` / `allow` lines for your network. For NTS *serving* you
    need a TLS cert (e.g. Let's Encrypt) referenced by `ntsservercert` /
    `ntsserverkey`; remove that block if you only want plain NTP.
+   [`config/chrony/nts/install-le-cert.sh`](config/chrony/nts/install-le-cert.sh)
+   is a deploy hook that installs renewed certs safely — see
+   [docs/operations.md](docs/operations.md). Install the drop-ins from
+   `config/systemd/chrony.service.d/`.
 
 6. **PTP** — install `config/linuxptp/ptp4l.conf` to `/etc/ptp4l.conf`
    and the systemd units from `config/systemd/`. Then:
 
    ```sh
    systemctl daemon-reload
-   systemctl enable --now ts2phc ptp4l
+   systemctl enable --now gpsd-restart.path ts2phc ptp4l
    systemctl restart chrony
    ```
 
@@ -175,9 +196,18 @@ slides/
      it compares its clock against two external NTS servers. See
      [Auto-reboot: what this repo ships vs. what we run](docs/kernel-notes.md#auto-reboot-what-this-repo-ships-vs-what-we-run).
    - `config/systemd/rtc-sync.{service,timer}` to keep the RTC fresh.
-   - Optional Prometheus monitoring: see [monitoring/](monitoring/).
+   - SD-card wear reduction (`config/apt/54-sd-wear.conf`,
+     `config/sysctl/60-sd-wear.conf`, `config/fstab/root.snippet`,
+     `config/rpi/`, `config/audit/`): see
+     [docs/operations.md](docs/operations.md#sd-card-wear).
 
-8. **Read [docs/kernel-notes.md](docs/kernel-notes.md) before your next
+8. **Monitoring and the PTP clock class** — install
+   [monitoring/](monitoring/). It is optional for NTP, but **not for PTP**:
+   `ptp4l` starts as clockClass 248 and only `time-stack-collector`
+   raises it to 6 once ts2phc is locked. Without it the box still serves
+   PTP, but announces itself as unsynchronised.
+
+9. **Read [docs/kernel-notes.md](docs/kernel-notes.md) before your next
    kernel upgrade.** Install `ts2phc.service.d/30-both-edge.conf` (both-edge
    PPS capture) — mandatory on 6.18+, harmless before — and check whether
    your kernel needs chrony's `offset 0.010`. Keep a fallback of **both**
@@ -200,7 +230,8 @@ journalctl -u ts2phc -n 5   # "offset <N> s2" with small N = servo locked
 
 # Are we a PTP grandmaster?
 sudo pmc -u -b 0 'GET PORT_DATA_SET'            # portState MASTER
-sudo pmc -u -b 0 'GET GRANDMASTER_SETTINGS_NP'  # clockClass 6, accuracy 0x21
+sudo pmc -u -b 0 'GET GRANDMASTER_SETTINGS_NP'  # clockClass 6, accuracy 0x21 once locked
+journalctl -t time-stack-collector              # clockClass transitions (248 -> 6 ...)
 
 # GNSS health
 gpspipe -w -n 10            # mode 3 = 3D fix
@@ -228,6 +259,13 @@ gpspipe -w -n 10            # mode 3 = 3D fix
   [docs/calibration.md](docs/calibration.md).
 - **Two NICs on one subnet** need ARP isolation so each NIC only answers
   for its own IP — see [docs/architecture.md](docs/architecture.md).
+- **Don't restart ts2phc casually in production.** On the reference box two
+  ts2phc restarts were followed by ~30 s of disturbed chrony, with offsets
+  of up to ~5 ms before it settled again. The
+  mechanism isn't proven, but `/dev/pps0` *is* the i226 PHC's PPS — see
+  [docs/operations.md](docs/operations.md).
+- **chrony restarts strand gpsd.** chronyd re-creates its SOCK socket and
+  gpsd keeps writing into the old one; `gpsd-restart.path` handles that.
 
 ---
 
