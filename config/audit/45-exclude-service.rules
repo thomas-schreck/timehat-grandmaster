@@ -1,0 +1,8 @@
+## /etc/audit/rules.d/45-exclude-service.rules  (only if auditd is installed)
+## SD-card wear: every start/stop of a systemd unit produces a
+## SERVICE_START/SERVICE_STOP audit record. With the time-stack-collector
+## timer (every 30 s) that is thousands of lines per day in audit.log on
+## the SD card. Unit starts remain visible in the journal.
+## Load with: augenrules --load
+-a always,exclude -F msgtype=SERVICE_START
+-a always,exclude -F msgtype=SERVICE_STOP

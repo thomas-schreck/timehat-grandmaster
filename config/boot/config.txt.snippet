@@ -11,6 +11,15 @@ dtoverlay=pciex1-compat-pi5,mmio-hi
 # Enable the primary UART for the ZED-F9T GNSS NMEA stream (/dev/ttyAMA0).
 dtparam=uart0=on
 
-# Disable onboard Wi-Fi on a wired-only time server (less RF noise near
-# the GNSS front-end, smaller attack surface). Optional.
+# Disable onboard Wi-Fi and Bluetooth on a wired-only time server (less RF
+# noise near the GNSS front-end, smaller attack surface). Optional.
 dtoverlay=disable-wifi
+dtoverlay=disable-bt
+
+# Headless box: in the stock Raspberry Pi OS config.txt, comment out the
+# graphics, audio, camera and display lines so their drivers (vc4, v3d,
+# snd) are not loaded at all:
+#   #dtparam=audio=on
+#   #camera_auto_detect=1
+#   #display_auto_detect=1
+#   #dtoverlay=vc4-kms-v3d

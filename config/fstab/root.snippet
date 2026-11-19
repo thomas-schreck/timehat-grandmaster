@@ -1,0 +1,5 @@
+# /etc/fstab — root filesystem line (example, keep your own PARTUUID).
+# noatime: no write per file read. commit=60: ext4 journal commit every
+# 60 s instead of 5 s (SD-card wear). Pairs with config/sysctl/60-sd-wear.conf.
+# Apply without reboot: mount -o remount,commit=60 /
+PARTUUID=xxxxxxxx-02  /  ext4  defaults,noatime,commit=60  0  1

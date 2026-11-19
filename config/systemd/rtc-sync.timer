@@ -1,12 +1,14 @@
 # /etc/systemd/system/rtc-sync.timer
-# Runs rtc-sync.service 10 min after boot, then every 15 min.
+# Runs rtc-sync.service 10 min after boot, then every 6 h. The RTC only
+# has to bridge the time from power-on to the first GNSS fix, so a few
+# hours of RTC drift do not matter — and every run is a write to the SD
+# card. No Persistent=: a missed run is not worth catching up at boot.
 [Unit]
 Description=Periodically sync RTC from system clock (via rtc-sync.service)
 
 [Timer]
 OnBootSec=10min
-OnUnitActiveSec=15min
-Persistent=true
+OnUnitActiveSec=6h
 
 [Install]
 WantedBy=timers.target

@@ -13,4 +13,6 @@ Wants=chrony.service
 Type=oneshot
 # Only write the RTC if chrony reports Leap status: Normal (i.e. synced).
 ExecCondition=/bin/sh -c '/usr/bin/chronyc tracking | grep -q "Leap status     : Normal"'
-ExecStart=/usr/sbin/hwclock --systohc -u
+# --noadjfile: don't rewrite /etc/adjtime on every run (SD-card wear; the
+# RTC is kept in UTC and its drift is never used, GNSS takes over at boot).
+ExecStart=/usr/sbin/hwclock --systohc -u --noadjfile
