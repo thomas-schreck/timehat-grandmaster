@@ -10,3 +10,8 @@ GPSD_OPTIONS="-s 38400 -n"
 
 # Hot add/remove USB GPS devices via gpsdctl.
 USBAUTO="true"
+
+# Debian's gpsd.service also expands $OPTIONS. Leaving it undefined makes
+# systemd warn about an unset variable on every start; an empty value
+# silences that.
+OPTIONS=""

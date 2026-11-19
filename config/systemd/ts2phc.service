@@ -1,10 +1,12 @@
 # /etc/systemd/system/ts2phc.service
 # Disciplines the i226 PHC (/dev/ptp0) from the GNSS 1 PPS.
-#   -s generic        : external 1 PPS source captured via the PHC (EXTTS)
+#   -s generic        : generic 1 PPS source captured via the PHC (EXTTS);
+#                       the time of day for each pulse is taken from the
+#                       SYSTEM CLOCK, which chrony has already locked to
+#                       GPS. That is why 10-wait-chrony.conf is mandatory.
 #   --ts2phc.pin_index : the i226 SDP pin the PPS is wired to (2 here)
-# With -s generic, ts2phc takes the time-of-day for each pulse from the
-# system clock (CLOCK_REALTIME), not from NMEA. That is why the drop-in
-# waits for chrony to be synced before ts2phc starts.
+# No NMEA feed is needed (earlier versions of this repo shipped a
+# gpspipe/socat PTY bridge for it; with -s generic it was never read).
 # Change eth1 to your i226 interface name.
 #
 # NOTE: the ExecStart below asks for the rising edge only (linuxptp's

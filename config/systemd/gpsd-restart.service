@@ -1,0 +1,13 @@
+# /etc/systemd/system/gpsd-restart.service
+# Triggered by gpsd-restart.path. try-restart: never starts a stopped gpsd.
+[Unit]
+Description=Restart gpsd (triggered by chrony SOCK refclock change)
+After=chrony.service
+# Hard cap: at most 3 starts per 60 s, then back off.
+StartLimitIntervalSec=60s
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sleep 1
+ExecStart=/bin/systemctl try-restart gpsd.service

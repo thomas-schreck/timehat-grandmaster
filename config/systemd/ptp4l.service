@@ -1,18 +1,25 @@
 # /etc/systemd/system/ptp4l.service
 # PTPv2 grandmaster on the i226 NIC (eth1). Change -i eth1 to your i226
-# interface name. ExecStartPost re-applies the grandmaster dataset that
-# BMCA advertises (clockClass 6 = locked to primary ref / GPS).
+# interface name.
+#
+# ptp4l starts as clockClass 248 (not synchronised). ExecStartPost writes
+# the rest of the grandmaster dataset (UTC offset, timescale, time source
+# GPS) with that same class; it is prefixed with "-" so a slow pmc never
+# fails the unit, since ptp4l.conf already starts with 248. The class is
+# raised to 6 (locked) / 7 (holdover) at runtime by
+# monitoring/time-stack-collector, based on the ts2phc servo state. Without
+# that collector the box keeps announcing 248 — see docs/architecture.md.
 [Unit]
 Description=ptp4l PTP grandmaster
-After=network-online.target
+After=network-online.target ts2phc.service
 
 [Service]
 Type=simple
 ExecStart=/usr/sbin/ptp4l -f /etc/ptp4l.conf -i eth1
-ExecStartPost=/bin/sh -c 'sleep 2; /usr/sbin/pmc -u -b 0 \
-  "SET GRANDMASTER_SETTINGS_NP clockClass 6 clockAccuracy 0x21 \
+ExecStartPost=-/bin/sh -c 'sleep 2; /usr/sbin/pmc -u -b 0 \
+  "SET GRANDMASTER_SETTINGS_NP clockClass 248 clockAccuracy 0xFE \
    offsetScaledLogVariance 0xffff currentUtcOffset 37 leap61 0 leap59 0 \
-   currentUtcOffsetValid 1 ptpTimescale 1 timeTraceable 1 frequencyTraceable 0 \
+   currentUtcOffsetValid 1 ptpTimescale 1 timeTraceable 0 frequencyTraceable 0 \
    timeSource 0x20"'
 Restart=on-failure
 RestartSec=3s

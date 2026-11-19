@@ -1,0 +1,25 @@
+# /etc/systemd/system/gpsd-restart.path
+# Restart gpsd whenever chronyd re-creates its SOCK refclock socket.
+#
+# gpsd only looks for /var/run/chrony.<tty>.sock when it opens the device.
+# When chrony restarts, it creates a fresh socket and gpsd keeps writing
+# into the old, dead one: the GPS refclock stays empty and PPS loses its
+# seconds anchor ("lock GPS"). This path unit closes that gap.
+#
+# Do NOT add After=chrony.service here. Path units are ordered before
+# paths.target (part of basic.target) by default; After=chrony.service
+# creates an ordering cycle basic.target -> paths.target -> this unit ->
+# chrony.service, which systemd breaks at boot by dropping a job. The
+# ordering lives in gpsd-restart.service instead.
+[Unit]
+Description=Trigger gpsd-restart whenever chrony's SOCK refclock socket changes
+
+[Path]
+# PathChanged is edge-triggered (close-after-write): fires once per socket
+# replacement, then waits. PathExists would loop.
+PathChanged=/var/run/chrony.ttyAMA0.sock
+PathModified=/var/run/chrony.ttyAMA0.sock
+Unit=gpsd-restart.service
+
+[Install]
+WantedBy=multi-user.target
