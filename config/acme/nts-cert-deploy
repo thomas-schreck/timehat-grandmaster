@@ -1,0 +1,43 @@
+#!/bin/sh
+# /usr/local/sbin/nts-cert-deploy
+#
+# Installs lego's certificate for chrony's NTS server (lego --run-hook /
+# --renew-hook, or called by nts-cert-renew). Checks the chain and that the
+# key matches, replaces the files only if something changed, then restarts
+# chronyd (ntsservercert is read only at start) and gpsd, which otherwise
+# keeps writing into chrony's old SOCK socket. ts2phc is left alone.
+#   --check   verify and report a difference, install nothing
+set -eu
+. /etc/default/nts-cert
+SRC=/etc/lego/certificates
+DST=/etc/chrony/nts
+TMP=$(mktemp -d /run/nts-cert.XXXXXX)
+trap 'rm -rf "$TMP"' EXIT
+
+cp "$SRC/$NTS_DOMAIN.crt" "$TMP/fullchain.pem"
+cp "$SRC/$NTS_DOMAIN.key" "$TMP/key.pem"
+openssl x509 -in "$TMP/fullchain.pem" -out "$TMP/cert.pem"   # first = leaf
+[ "$(grep -c 'BEGIN CERTIFICATE' "$TMP/fullchain.pem")" -ge 2 ] || { echo "chain incomplete" >&2; exit 1; }
+grep -q "PRIVATE KEY" "$TMP/key.pem" || { echo "no private key" >&2; exit 1; }
+a=$(openssl x509 -in "$TMP/cert.pem" -noout -pubkey | sha256sum)
+b=$(openssl pkey -in "$TMP/key.pem" -pubout | sha256sum)
+[ "$a" = "$b" ] || { echo "key does not match certificate" >&2; exit 1; }
+openssl x509 -in "$TMP/cert.pem" -noout -checkend 0 >/dev/null || { echo "certificate expired" >&2; exit 1; }
+
+if cmp -s "$TMP/cert.pem" "$DST/le-cert.pem" && cmp -s "$TMP/fullchain.pem" "$DST/le-fullchain.pem" \
+   && cmp -s "$TMP/key.pem" "$DST/le-key.pem"; then
+  echo "certificate unchanged, nothing restarted"; exit 0
+fi
+if [ "${1:-}" = "--check" ]; then
+  echo "check: lego certificate valid until $(openssl x509 -in "$TMP/cert.pem" -noout -enddate | cut -d= -f2), differs from the installed one - nothing installed"
+  exit 0
+fi
+
+install -d -o root -g _chrony -m 0750 "$DST"
+install -o root -g _chrony -m 0644 "$TMP/cert.pem"      "$DST/le-cert.pem"
+install -o root -g _chrony -m 0644 "$TMP/fullchain.pem" "$DST/le-fullchain.pem"
+install -o root -g _chrony -m 0640 "$TMP/key.pem"       "$DST/le-key.pem"
+systemctl restart chrony
+sleep 5
+systemctl restart gpsd
+logger -t nts-cert "new NTS certificate installed, chrony and gpsd restarted"

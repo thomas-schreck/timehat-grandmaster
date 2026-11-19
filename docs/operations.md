@@ -44,19 +44,29 @@ socket and restarts gpsd. Don't add `After=chrony.service` to the path unit
 ## NTS certificate renewal
 
 chrony serves NTS with an ordinary TLS certificate for the server's
-hostname. The reference box gets it from Let's Encrypt via DNS-01, issued
-by an unprivileged `acme` user; the deploy hook calls
-[`install-le-cert.sh`](../config/chrony/nts/install-le-cert.sh) as root.
+hostname. The reference box gets it from Let's Encrypt with
+[lego](https://go-acme.github.io/lego/) (Debian package `lego`, so it is
+updated by unattended-upgrades) via a DNS-01 challenge:
 
-The script treats the `acme` user's directory as untrusted: it rejects
-symlinks and files not owned by `acme`, copies with `cp -P` into a
-root-owned temp dir before checking, verifies that key and certificate
-belong together, and restarts chrony (and gpsd) **only if the certificate
-actually changed**. Without that last check every renewal attempt would
-restart chronyd — and with it the PPS lock.
+- [`nts-cert.timer`](../config/systemd/nts-cert.timer) runs
+  [`nts-cert-renew`](../config/acme/nts-cert-renew) daily. It looks at the
+  certificate **chrony actually uses** and does nothing while that one is
+  valid for more than 30 days.
+- Below 30 days it installs a still-valid certificate from lego's store or
+  asks lego to renew. DNS providers can be slow to publish the TXT record;
+  the first validation may see NXDOMAIN, so the script retries with growing
+  pauses.
+- [`nts-cert-deploy`](../config/acme/nts-cert-deploy) checks the chain and
+  that key and certificate belong together, replaces the files **only if
+  they changed**, then restarts chronyd (it reads `ntsservercert` only at
+  start) and gpsd (see above). `nts-cert-deploy --check` verifies without
+  installing. In practice chronyd restarts about every 60 days, and the PPS
+  lock is back within about a minute.
+- Settings and the DNS API token live in
+  [`/etc/default/nts-cert`](../config/acme/nts-cert.default), mode 0600.
 
-Monitor certificate expiry from outside: a failed renewal is silent until
-clients stop accepting NTS-KE.
+Monitor certificate expiry from outside (a TLS probe against port 4460):
+a failed renewal is silent until clients stop accepting NTS-KE.
 
 ## Auto-reboot
 
@@ -81,10 +91,9 @@ touches the time chain.
 | ext4 `commit=60`, `noatime` | [`config/fstab/root.snippet`](../config/fstab/root.snippet) | up to ~60 s of writes lost on power cut; fs stays consistent |
 | Dirty page writeback 60 s | [`config/sysctl/60-sd-wear.conf`](../config/sysctl/60-sd-wear.conf) | pairs with `commit=60` |
 | No apt source package cache | [`config/apt/54-sd-wear.conf`](../config/apt/54-sd-wear.conf) | ~70 MB less rewritten per list update; also drop the `armhf` foreign architecture if unused |
-| RTC sync every 6 h, `--noadjfile` | [`config/systemd/rtc-sync.*`](../config/systemd/rtc-sync.timer) | the RTC only bridges power-on to first GNSS fix |
+| RTC kept current by the kernel | `rtcsync` in [`chrony.conf`](../config/chrony/chrony.conf) | no extra timer; the kernel writes the RTC every 11 min while synced |
 | zram swap only | [`config/rpi/swap.conf.d/`](../config/rpi/swap.conf.d/50-zram-only.conf) | no `/var/swap` file (delete it after the next boot) |
 | No SERVICE_START/STOP audit records | [`config/audit/`](../config/audit/45-exclude-service.rules) | only if auditd is installed; the journal still has unit starts |
-| Rotate the acme.sh log | [`config/logrotate/acme-sh`](../config/logrotate/acme-sh) | it grows forever otherwise |
 | Headless: no vc4/v3d/audio/camera | [`config/boot/config.txt.snippet`](../config/boot/config.txt.snippet) | fewer drivers, less firmware |
 
 More things the reference box does that are not time-specific: run

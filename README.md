@@ -104,7 +104,8 @@ A deeper write-up is in [docs/architecture.md](docs/architecture.md).
 ```
 config/
   chrony/chrony.conf            chrony: PPS primary, NMEA anchor, NTS fallback, NTS server, rate limits
-  chrony/nts/install-le-cert.sh install a renewed NTS TLS cert safely (ACME deploy hook)
+  acme/nts-cert-{renew,deploy}   keep the NTS TLS certificate valid with lego (ACME DNS-01)
+  acme/nts-cert.default          settings + DNS API token for the above (/etc/default/nts-cert)
   gpsd/gpsd                     /etc/default/gpsd
   linuxptp/ptp4l.conf           minimal grandmaster ptp4l config, starts as clockClass 248
   systemd/
@@ -113,7 +114,7 @@ config/
     chrony.service.d/           hardening, Restart=on-failure
     gpsd.service.d/             hardening, Restart=on-failure
     gpsd-restart.{path,service} restart gpsd when chrony re-creates its SOCK socket
-    rtc-sync.service / .timer   write GPS-disciplined clock to the RTC every 6 h (gated on sync)
+    nts-cert.{service,timer}    daily NTS certificate check (acts below 30 days left)
   sysctl/
     99-arp-isolation.conf       dual-NIC same-subnet ARP isolation
     50-hardening.conf           generic kernel/network hardening
@@ -125,7 +126,6 @@ config/
   fstab/root.snippet            root fs with noatime,commit=60
   rpi/swap.conf.d/              rpi-swap: zram only, no swap file
   audit/                        auditd: drop SERVICE_START/STOP records
-  logrotate/acme-sh             rotate the acme.sh log
   ublox/zed-f9t-timing.md       ubxtool commands: time-pulse config + cable-delay calibration
 docs/
   architecture.md              roles, dynamic PTP clock class, dual-NIC design, ARP isolation
@@ -171,9 +171,10 @@ slides/
    `bindaddress` / `allow` lines for your network. For NTS *serving* you
    need a TLS cert (e.g. Let's Encrypt) referenced by `ntsservercert` /
    `ntsserverkey`; remove that block if you only want plain NTP.
-   [`config/chrony/nts/install-le-cert.sh`](config/chrony/nts/install-le-cert.sh)
-   is a deploy hook that installs renewed certs safely — see
-   [docs/operations.md](docs/operations.md). Install the drop-ins from
+   [`config/acme/`](config/acme/) keeps it valid with lego and installs
+   renewed certs safely — see
+   [docs/operations.md](docs/operations.md#nts-certificate-renewal).
+   Install the drop-ins from
    `config/systemd/chrony.service.d/`.
 
 6. **PTP** — install `config/linuxptp/ptp4l.conf` to `/etc/ptp4l.conf`
@@ -195,7 +196,11 @@ slides/
      perfect. The reference box does allow auto-reboot — but only because
      it compares its clock against two external NTS servers. See
      [Auto-reboot: what this repo ships vs. what we run](docs/kernel-notes.md#auto-reboot-what-this-repo-ships-vs-what-we-run).
-   - `config/systemd/rtc-sync.{service,timer}` to keep the RTC fresh.
+   - NTS certificate: `lego` from Debian, `config/acme/` → `/usr/local/sbin/`
+     and `/etc/default/nts-cert` (mode 0600), `config/systemd/nts-cert.*`;
+     see [docs/operations.md](docs/operations.md#nts-certificate-renewal).
+   - The RTC needs nothing extra: `rtcsync` in chrony.conf lets the kernel
+     keep it current.
    - SD-card wear reduction (`config/apt/54-sd-wear.conf`,
      `config/sysctl/60-sd-wear.conf`, `config/fstab/root.snippet`,
      `config/rpi/`, `config/audit/`): see
