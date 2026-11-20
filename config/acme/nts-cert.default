@@ -1,6 +1,6 @@
 # /etc/default/nts-cert  (mode 0600, root:root - holds the DNS API token)
 #
-# Settings for nts-cert-renew. lego reads the DNS provider's credentials
+# Settings for nts-cert.service and nts-cert-deploy. lego reads the DNS provider's credentials
 # from the environment; see `lego dnshelp -c <provider>` for the variable
 # names of your provider. The example below is for deSEC.
 NTS_DOMAIN=time.example.org

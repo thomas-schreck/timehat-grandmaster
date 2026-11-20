@@ -48,18 +48,22 @@ hostname. The reference box gets it from Let's Encrypt with
 [lego](https://go-acme.github.io/lego/) (Debian package `lego`, so it is
 updated by unattended-upgrades) via a DNS-01 challenge:
 
-- [`nts-cert.timer`](../config/systemd/nts-cert.timer) runs
-  [`nts-cert-renew`](../config/acme/nts-cert-renew) daily. It looks at the
-  certificate **chrony actually uses** and does nothing while that one is
-  valid for more than 30 days.
-- Below 30 days it installs a still-valid certificate from lego's store or
-  asks lego to renew. DNS providers can be slow to publish the TXT record;
-  the first validation may see NXDOMAIN, so the script retries with growing
-  pauses.
-- [`nts-cert-deploy`](../config/acme/nts-cert-deploy) checks the chain and
-  that key and certificate belong together, replaces the files **only if
-  they changed**, then restarts chronyd (it reads `ntsservercert` only at
-  start) and gpsd (see above). `nts-cert-deploy --check` verifies without
+- [`nts-cert.timer`](../config/systemd/nts-cert.timer) starts
+  [`nts-cert.service`](../config/systemd/nts-cert.service) daily. It runs
+  `lego renew --days 30` directly: lego renews its stored certificate below
+  30 days left and does nothing otherwise. The first certificate is issued
+  once by hand with `lego … run` (command in the unit file).
+- DNS providers can be slow to publish the TXT record; the first validation
+  may see NXDOMAIN. The unit retries with `Restart=on-failure` every
+  10 minutes, at most five runs; after that it stays `failed` until the next
+  day, so alert on failed systemd units.
+- [`nts-cert-deploy`](../config/acme/nts-cert-deploy) runs after every
+  successful `lego renew` (`ExecStartPost`). It looks at the certificate
+  **chrony actually uses** and does nothing while that one is valid for more
+  than 30 days. Below that it checks the chain and that key and certificate
+  belong together, replaces the files **only if they changed**, then
+  restarts chronyd (it reads `ntsservercert` only at start) and gpsd (see
+  above). `nts-cert-deploy --check` verifies without
   installing. In practice chronyd restarts about every 60 days, and the PPS
   lock is back within about a minute.
 - Settings and the DNS API token live in

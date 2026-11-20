@@ -1,10 +1,30 @@
 # /etc/systemd/system/nts-cert.service
+#
+# lego renews its stored certificate once it has less than 30 days left and
+# does nothing otherwise (no ACME or DNS traffic). nts-cert-deploy then
+# installs it for chrony - but only once the INSTALLED certificate has less
+# than 30 days left, because every install restarts chronyd.
+#
+# First issue by hand (once), with the same settings:
+#   set -a; . /etc/default/nts-cert; set +a
+#   lego --accept-tos --email "$ACME_EMAIL" --dns "$LEGO_DNS_PROVIDER" \
+#     --domains "$NTS_DOMAIN" --key-type ec256 --path /etc/lego run
+#   /usr/local/sbin/nts-cert-deploy
 [Unit]
 Description=Renew chrony's NTS certificate (lego, ACME DNS-01)
 After=network-online.target
 Wants=network-online.target
+# Some DNS providers take a while to serve a new TXT record everywhere; the
+# first ACME validation can then see NXDOMAIN. On failure retry every
+# 10 minutes, at most 5 runs; after that the unit stays failed until the
+# next timer run (alert on failed units).
+StartLimitIntervalSec=2h
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/default/nts-cert
-ExecStart=/usr/local/sbin/nts-cert-renew
+ExecStart=/usr/bin/lego --accept-tos --email ${ACME_EMAIL} --dns ${LEGO_DNS_PROVIDER} --domains ${NTS_DOMAIN} --key-type ec256 --path /etc/lego renew --days 30
+ExecStartPost=/usr/local/sbin/nts-cert-deploy
+Restart=on-failure
+RestartSec=10min

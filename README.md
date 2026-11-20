@@ -104,8 +104,8 @@ A deeper write-up is in [docs/architecture.md](docs/architecture.md).
 ```
 config/
   chrony/chrony.conf            chrony: PPS primary, NMEA anchor, NTS fallback, NTS server, rate limits
-  acme/nts-cert-{renew,deploy}   keep the NTS TLS certificate valid with lego (ACME DNS-01)
-  acme/nts-cert.default          settings + DNS API token for the above (/etc/default/nts-cert)
+  acme/nts-cert-deploy          install lego's NTS certificate for chrony (below 30 days left)
+  acme/nts-cert.default         settings + DNS API token for lego (/etc/default/nts-cert)
   gpsd/gpsd                     /etc/default/gpsd
   linuxptp/ptp4l.conf           minimal grandmaster ptp4l config, starts as clockClass 248
   systemd/
@@ -114,7 +114,7 @@ config/
     chrony.service.d/           hardening, Restart=on-failure
     gpsd.service.d/             hardening, Restart=on-failure
     gpsd-restart.{path,service} restart gpsd when chrony re-creates its SOCK socket
-    nts-cert.{service,timer}    daily NTS certificate check (acts below 30 days left)
+    nts-cert.{service,timer}    daily `lego renew` + nts-cert-deploy (acts below 30 days left)
   sysctl/
     99-arp-isolation.conf       dual-NIC same-subnet ARP isolation
     50-hardening.conf           generic kernel/network hardening
@@ -196,8 +196,10 @@ slides/
      perfect. The reference box does allow auto-reboot — but only because
      it compares its clock against two external NTS servers. See
      [Auto-reboot: what this repo ships vs. what we run](docs/kernel-notes.md#auto-reboot-what-this-repo-ships-vs-what-we-run).
-   - NTS certificate: `lego` from Debian, `config/acme/` → `/usr/local/sbin/`
-     and `/etc/default/nts-cert` (mode 0600), `config/systemd/nts-cert.*`;
+   - NTS certificate: `lego` from Debian, `config/acme/nts-cert-deploy` →
+     `/usr/local/sbin/`, `config/acme/nts-cert.default` →
+     `/etc/default/nts-cert` (mode 0600), `config/systemd/nts-cert.*`;
+     issue the first certificate by hand (command in `nts-cert.service`);
      see [docs/operations.md](docs/operations.md#nts-certificate-renewal).
    - The RTC needs nothing extra: `rtcsync` in chrony.conf lets the kernel
      keep it current.

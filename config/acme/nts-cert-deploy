@@ -1,11 +1,14 @@
 #!/bin/sh
 # /usr/local/sbin/nts-cert-deploy
 #
-# Installs lego's certificate for chrony's NTS server (lego --run-hook /
-# --renew-hook, or called by nts-cert-renew). Checks the chain and that the
-# key matches, replaces the files only if something changed, then restarts
-# chronyd (ntsservercert is read only at start) and gpsd, which otherwise
-# keeps writing into chrony's old SOCK socket. ts2phc is left alone.
+# Installs lego's certificate for chrony's NTS server. Runs daily as
+# ExecStartPost of nts-cert.service, after `lego renew`. Checks the chain and
+# that the key matches. What counts is the certificate chrony actually uses:
+# while that one is valid for more than 30 days nothing is replaced, even if
+# lego already holds a newer one. Otherwise it replaces the files (only if
+# something changed) and restarts chronyd (ntsservercert is read only at
+# start) and gpsd, which otherwise keeps writing into chrony's old SOCK
+# socket. ts2phc is left alone.
 #   --check   verify and report a difference, install nothing
 set -eu
 . /etc/default/nts-cert
@@ -31,6 +34,9 @@ fi
 if [ "${1:-}" = "--check" ]; then
   echo "check: lego certificate valid until $(openssl x509 -in "$TMP/cert.pem" -noout -enddate | cut -d= -f2), differs from the installed one - nothing installed"
   exit 0
+fi
+if [ -f "$DST/le-fullchain.pem" ] && openssl x509 -checkend $((30*86400)) -noout -in "$DST/le-fullchain.pem" >/dev/null; then
+  echo "installed certificate valid for more than 30 days - not replaced yet"; exit 0
 fi
 
 install -d -o root -g _chrony -m 0750 "$DST"

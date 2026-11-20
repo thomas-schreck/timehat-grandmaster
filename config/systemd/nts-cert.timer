@@ -1,6 +1,6 @@
 # /etc/systemd/system/nts-cert.timer
-# Daily check; the script only acts when the installed certificate has less
-# than 30 days left, so a restart of chronyd happens about every 60 days.
+# Daily check; lego renews and nts-cert-deploy installs only below 30 days
+# left, so a restart of chronyd happens about every 60 days.
 [Unit]
 Description=Daily renewal check for chrony's NTS certificate
 
