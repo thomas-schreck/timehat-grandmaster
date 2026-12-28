@@ -10,6 +10,14 @@ For **PTP it is not optional**: besides exporting metrics,
 [docs/architecture.md](../docs/architecture.md#ptp4l-a-clock-class-that-tells-the-truth)).
 Without it ptp4l stays at the class 248 it starts with.
 
+> **Packaged alternative:**
+> [gnss_ptp_exporter](https://github.com/thomas-schreck/gnss_ptp_exporter)
+> covers the gpsd, ptp4l, ts2phc and u-blox metrics as a single Go binary,
+> and its companion `gnss_ptp_clockclass` manages the PTP clockClass. Its
+> metric names may differ from the table below. Let only **one** program
+> set the clockClass: don't run `gnss_ptp_clockclass` next to
+> `time-stack-collector`.
+
 ## Components (all run on the time server)
 
 | File | Installs to | Purpose |

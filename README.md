@@ -285,6 +285,12 @@ gpspipe -w -n 10            # mode 3 = 3D fix
   [gpsd](https://gpsd.gitlab.io/gpsd/)
 - u-blox ZED-F9T integration manual & interface description
 
+Related project:
+
+- [gnss_ptp_exporter](https://github.com/thomas-schreck/gnss_ptp_exporter) —
+  Prometheus exporter and clockClass manager for this kind of stack, a
+  packaged alternative to the collector in [monitoring/](monitoring/)
+
 Further reading:
 
 - [Jeff Geerling — A PTP Wall Clock is impractical and a little too precise](https://www.jeffgeerling.com/blog/2026/ptp-wall-clock-impractical-too-precise/)
