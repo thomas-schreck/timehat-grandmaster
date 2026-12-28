@@ -223,7 +223,7 @@ sudo pmc -u -b 0 'GET PORT_DATA_SET'   # portState MASTER
 ## Build your own
 
 - Repo (configs + docs + these slides):
-  **codeberg.org/<you>/timehat-grandmaster**
+  **github.com/thomas-schreck/timehat-grandmaster**
 - Hardware: Time Appliances Project **TimeHAT**
 - Read `docs/kernel-notes.md` **before** your first kernel upgrade.
 
